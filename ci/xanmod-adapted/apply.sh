@@ -34,6 +34,7 @@ drivers/mfd/Makefile
 include/linux/tcp.h
 include/net/tcp.h
 kernel/sysctl.c
+kernel/sched/fair.c
 mm/Kconfig
 mm/vmscan.c
 net/ipv4/bpf_tcp_ca.c

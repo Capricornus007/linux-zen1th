@@ -10,12 +10,13 @@
 
 merge-bot 在套 generic xan.diff **之前**先跑 `apply.sh`：
 1. `patch -Np1 --fuzz=0 < next-adapted.patch`——任一 hunk 失敗即紅（next 漂移要大聲）。
-2. 寫出 `/tmp/xan-skip.txt`（21 檔），generic 逐檔 3way 迴圈跳過這些檔，
+2. 寫出 `/tmp/xan-skip.txt`（22 檔），generic 逐檔 3way 迴圈跳過這些檔，
    避免「已套用→Reversed→又算衝突」。
 
-其餘 ~75 個乾淨檔照舊走 generic 3way。`kernel/sched/fair.c` 不在適配版內：
-對純 next 可乾淨 3way，交給 generic 迴圈即可（若未來 BORE 層先改了 fair.c
-導致衝突，該檔會被回退並記 warning，屬 best-effort 行為）。
+其餘 ~75 個乾淨檔照舊走 generic 3way。`kernel/sched/fair.c` 不在適配版內，
+且已列入 skip 清單：BORE 層的 bore-adapted patch 已把 sysctl_sched_tunable_scaling
+在 CONFIG_SCHED_BORE 下设為 SCHED_TUNABLESCALING_NONE（xanmod 對 fair.c 的唯一
+實質意圖），xanmod 層不再碰 fair.c，避免與 BORE 改動 3way 衝突。
 
 ## 逐檔解法（14 檔入補丁）
 
