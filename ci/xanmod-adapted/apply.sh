@@ -33,7 +33,7 @@ drivers/mfd/Kconfig
 drivers/mfd/Makefile
 include/linux/tcp.h
 include/net/tcp.h
-kernel/sched/fair.c
+kernel/sysctl.c
 mm/Kconfig
 mm/vmscan.c
 net/ipv4/bpf_tcp_ca.c
@@ -44,4 +44,4 @@ net/ipv4/tcp_output.c
 SKIP
 
 patch -Np1 --fuzz=0 < /tmp/xan-adapted/next-adapted.patch
-echo "xanmod next 適配版：15 檔已套用（fuzz 0）；generic 差量將排除 $(wc -l < /tmp/xan-skip.txt) 檔"
+echo "xanmod next 適配版：14 檔已套用（fuzz 0）；generic 差量將排除 $(wc -l < /tmp/xan-skip.txt) 檔"

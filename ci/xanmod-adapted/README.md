@@ -13,15 +13,14 @@ merge-bot 在套 generic xan.diff **之前**先跑 `apply.sh`：
 2. 寫出 `/tmp/xan-skip.txt`（21 檔），generic 逐檔 3way 迴圈跳過這些檔，
    避免「已套用→Reversed→又算衝突」。
 
-其餘 ~75 個乾淨檔照舊走 generic 3way。`kernel/sched/fair.c` 已納入適配版：
-next 7.4-rc 新增的「非 fair curr 忽略」修正必須保留，只移植 xanmod 的
-`sysctl_sched_tunable_scaling` 預設改 `SCHED_TUNABLESCALING_NONE`。
+其餘 ~75 個乾淨檔照舊走 generic 3way。`kernel/sched/fair.c` 不在適配版內：
+對純 next 可乾淨 3way，交給 generic 迴圈即可（若未來 BORE 層先改了 fair.c
+導致衝突，該檔會被回退並記 warning，屬 best-effort 行為）。
 
-## 逐檔解法（15 檔入補丁）
+## 逐檔解法（14 檔入補丁）
 
 | 檔案 | 解法 |
 |---|---|
-| kernel/sched/fair.c | 三路合併：base=linux-7.3.y、ours=next/master、theirs=xanmod/7.3。整檔 3way 乾净但會把 next 的新註解邏輯退回 xanmod 舊寫法，故只取 xanmod 的 `tunable_scaling` 預設 NONE 一行，保留 next 的 active-balance 修正 |
 | drivers/hwmon/Makefile | 平凡衝突：next 新增 STARFIVE_PWM_FAN 與 xanmod 新增 SENSORS_STEAMDECK 同位置，兩條都保留 |
 | drivers/leds/Kconfig | 同上：LEDS_LTC3208（next）與 LEDS_STEAMDECK（xanmod）都保留 |
 | drivers/mfd/Kconfig | 同上：MFD_ZTE_ZX297520V3_CRM（next）與 MFD_STEAMDECK（xanmod）都保留 |
