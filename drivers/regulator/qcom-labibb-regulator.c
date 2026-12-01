@@ -963,7 +963,7 @@ static int qcom_labibb_regulator_probe(struct platform_device *pdev)
 				irq = -EINVAL;
 
 			of_node_put(reg_node);
-			return dev_err_probe(vreg->dev, irq,
+			return dev_err_probe(dev, irq,
 					     "Short-circuit irq not found.\n");
 		}
 		vreg->sc_irq = irq;
@@ -1015,9 +1015,10 @@ static int qcom_labibb_regulator_probe(struct platform_device *pdev)
 							&cfg);
 
 		if (IS_ERR(vreg->rdev)) {
+			ret = PTR_ERR(vreg->rdev);
 			dev_err(dev, "qcom_labibb: error registering %s : %d\n",
 					reg_data->name, ret);
-			return PTR_ERR(vreg->rdev);
+			return ret;
 		}
 
 		ret = devm_request_threaded_irq(vreg->dev, vreg->sc_irq, NULL,

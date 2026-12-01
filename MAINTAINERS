@@ -2127,6 +2127,7 @@ M:	Christian Brauner <christian@brauner.io>
 M:	Carlos Llamas <cmllamas@google.com>
 M:	Alice Ryhl <aliceryhl@google.com>
 L:	linux-kernel@vger.kernel.org
+L:	rust-for-linux@vger.kernel.org
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/gregkh/staging.git
 F:	Documentation/netlink/specs/binder.yaml
@@ -11959,6 +11960,12 @@ F:	include/uapi/linux/hid*
 F:	samples/hid/
 F:	tools/testing/selftests/hid/
 
+HID HP DRIVER
+M:	Sofia Schneider <sofia@schn.dev>
+L:	linux-input@vger.kernel.org
+S:	Maintained
+F:	drivers/hid/hid-hp.c
+
 HID HYPERX DRIVER
 M:	Benjamin Blume <benjaminblume@posteo.de>
 L:	linux-input@vger.kernel.org
@@ -12537,6 +12544,17 @@ L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	drivers/media/i2c/hi847.c
 
+HYPER-V IOMMU DRIVER
+M:	Yu Zhang <zhangyu1@linux.microsoft.com>
+R:	Jacob Pan <jacob.pan@linux.microsoft.com>
+R:	Easwar Hariharan <easwar.hariharan@linux.microsoft.com>
+R:	Tianyu Lan <Tianyu.Lan@microsoft.com>
+L:	iommu@lists.linux.dev
+L:	linux-hyperv@vger.kernel.org
+S:	Supported
+T:	git git://git.kernel.org/pub/scm/linux/kernel/git/iommu/linux.git
+F:	drivers/iommu/hyperv/
+
 Hyper-V/Azure CORE AND DRIVERS
 M:	Haiyang Zhang <haiyangz@microsoft.com>
 M:	Wei Liu <wei.liu@kernel.org>
@@ -12559,7 +12577,6 @@ F:	drivers/clocksource/hyperv_timer.c
 F:	drivers/hid/hid-hyperv.c
 F:	drivers/hv/
 F:	drivers/input/serio/hyperv-keyboard.c
-F:	drivers/iommu/hyperv/
 F:	drivers/net/ethernet/microsoft/
 F:	drivers/net/hyperv/
 F:	drivers/pci/controller/pci-hyperv-intf.c
@@ -12882,7 +12899,8 @@ S:	Supported
 F:	drivers/vfio/vfio_iommu_spapr_tce.c
 
 IBM Power Virtual Ethernet Device Driver
-M:	Nick Child <nnac123@linux.ibm.com>
+M:	Mingming Cao <mmc@linux.ibm.com>
+R:	Dave Marquardt <davemarq@linux.ibm.com>
 L:	netdev@vger.kernel.org
 S:	Maintained
 F:	drivers/net/ethernet/ibm/ibmveth.*
@@ -14215,9 +14233,11 @@ F:	net/netfilter/ipvs/
 
 IRON DEVICE AUDIO CODEC DRIVERS
 M:	Kiseok Jo <kiseok.jo@irondevice.com>
+M:	Hyunuk Son <hyunuk.son@irondevice.com>
 L:	linux-sound@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/sound/irondevice,*
+F:	sound/soc/codecs/ma5311.*
 F:	sound/soc/codecs/sma*
 
 IRQ DOMAINS (IRQ NUMBER MAPPING LIBRARY)
@@ -15925,6 +15945,13 @@ W:	https://ez.analog.com/linux-software-drivers
 F:	Documentation/devicetree/bindings/hwmon/pmbus/adi,lt3074.yaml
 F:	Documentation/hwmon/lt3074.rst
 F:	drivers/hwmon/pmbus/lt3074.c
+
+LT8491 BATTERY CHARGER DRIVER
+M:	John Erasmus Mari Geronimo <johnerasmusmari.geronimo@analog.com>
+L:	linux-pm@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/power/supply/adi,lt8491.yaml
+F:	drivers/power/supply/lt8491_charger.c
 
 LTC1660 DAC DRIVER
 M:	Marcus Folkesson <marcus.folkesson@gmail.com>
@@ -19238,6 +19265,13 @@ W:	https://linuxtv.org
 Q:	http://patchwork.linuxtv.org/project/linux-media/list/
 F:	drivers/media/usb/msi2500/
 
+MSTAR MST3367 HDMI RECEIVER DRIVER
+M:	Matthew Laux <matthew.laux@gmail.com>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	drivers/media/i2c/mst3367.c
+F:	include/media/i2c/mst3367.h
+
 MSTAR INTERRUPT CONTROLLER DRIVER
 M:	Mark-PK Tsai <mark-pk.tsai@mediatek.com>
 M:	Daniel Palmer <daniel@thingy.jp>
@@ -19741,21 +19775,31 @@ X:	Documentation/networking/j1939.rst
 X:	Documentation/networking/mac80211-injection.rst
 X:	Documentation/networking/mac80211_hwsim/
 X:	Documentation/networking/regulatory.rst
+X:	include/linux/netfilter*
+X:	include/linux/netfilter/
 X:	include/net/bluetooth/
 X:	include/net/cfg80211.h
 X:	include/net/ieee80211_radiotap.h
 X:	include/net/iw_handler.h
 X:	include/net/mac80211.h
+X:	include/net/netfilter/
 X:	include/net/wext.h
+X:	include/uapi/linux/netfilter*
+X:	include/uapi/linux/netfilter/
+X:	net/*/netfilter.c
+X:	net/*/netfilter/
 X:	net/9p/
 X:	net/batman-adv/
 X:	net/bluetooth/
+X:	net/bridge/br_netfilter*.c
 X:	net/can/
 X:	net/ceph/
 X:	net/mac80211/
+X:	net/netfilter/
 X:	net/rfkill/
 X:	net/wireless/
 X:	tools/testing/selftests/net/can/
+X:	tools/testing/selftests/net/netfilter/
 
 NETWORKING [IOAM]
 M:	Justin Iurman <justin.iurman@gmail.com>
@@ -20436,6 +20480,15 @@ L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/media/nxp,imx8-jpeg.yaml
 F:	drivers/media/platform/nxp/imx-jpeg
+
+NXP i.MX 94 DCIF DRIVER
+M:	Laurentiu Palcu <laurentiu.palcu@oss.nxp.com>
+L:	dri-devel@lists.freedesktop.org
+L:	imx@lists.linux.dev
+S:	Maintained
+T:	git https://gitlab.freedesktop.org/drm/misc/kernel.git
+F:	Documentation/devicetree/bindings/display/imx/nxp,imx94-dcif.yaml
+F:	drivers/gpu/drm/imx/dcif/
 
 NXP i.MX 95 CSI PIXEL FORMATTER V4L2 DRIVER
 M:	Guoniu Zhou <guoniu.zhou@nxp.com>
@@ -22278,8 +22331,11 @@ PIN CONTROLLER - AIROHA
 M:	Lorenzo Bianconi <lorenzo@kernel.org>
 L:	linux-mediatek@lists.infradead.org (moderated for non-subscribers)
 S:	Maintained
+F:	Documentation/devicetree/bindings/mfd/airoha,an7589-gpio-sysctl.yaml
+F:	Documentation/devicetree/bindings/pinctrl/airoha,an7589-pinctrl.yaml
 F:	Documentation/devicetree/bindings/pinctrl/airoha,en7581-pinctrl.yaml
 F:	drivers/pinctrl/airoha/pinctrl-airoha.c
+F:	drivers/pinctrl/airoha/pinctrl-an7589.c
 
 PIN CONTROLLER - AMD
 M:	Basavaraj Natikar <Basavaraj.Natikar@amd.com>
@@ -27187,6 +27243,12 @@ S:	Supported
 F:	drivers/reset/starfive/reset-starfive-jhb1*
 F:	include/dt-bindings/reset/starfive,jhb1*.h
 
+STARTECH USB3HDCAP VIDEO CAPTURE DRIVER
+M:	Matthew Laux <matthew.laux@gmail.com>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	drivers/media/usb/usb3hdcap/
+
 STATIC BRANCH/CALL
 M:	Peter Zijlstra <peterz@infradead.org>
 M:	Josh Poimboeuf <jpoimboe@kernel.org>
@@ -27834,6 +27896,7 @@ M:	Mehdi Djait <mehdi.djait@bootlin.com>
 L:	linux-media@vger.kernel.org
 S:	Maintained
 F:	drivers/media/i2c/tw9900.c
+F:	include/media/i2c/tw9900.h
 
 TECHWELL TW9910 VIDEO DECODER
 L:	linux-media@vger.kernel.org
@@ -27996,6 +28059,7 @@ M:	Sen Wang <sen@ti.com>
 L:	linux-sound@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/sound/ti,tas2552.yaml
+F:	Documentation/devicetree/bindings/sound/ti,tas2557.yaml
 F:	Documentation/devicetree/bindings/sound/ti,tas2562.yaml
 F:	Documentation/devicetree/bindings/sound/ti,tas2770.yaml
 F:	Documentation/devicetree/bindings/sound/ti,tas27xx.yaml
@@ -29157,7 +29221,9 @@ M:	Sai Krishna Potthuri <sai.krishna.potthuri@amd.com>
 M:	Ajay Neeli <ajay.neeli@amd.com>
 S:	Maintained
 F:	Documentation/devicetree/bindings/ufs/amd,versal2-ufs.yaml
+F:	drivers/firmware/xilinx/zynqmp-ufs.c
 F:	drivers/ufs/host/ufs-amd-versal2.c
+F:	include/linux/firmware/xlnx-zynqmp-ufs.h
 
 UNIVERSAL FLASH STORAGE HOST CONTROLLER DRIVER DWC HOOKS
 M:	Pedro Sousa <pedrom.sousa@synopsys.com>

@@ -3914,6 +3914,26 @@ static void smb2_update_xattrs(struct ksmbd_tree_connect *tcon,
 	}
 }
 
+/*
+ * Return the DOS attributes of an existing file. On a share that stores DOS
+ * attributes, read the stored attributes first, because an open copies the
+ * stored attributes into the inode cache only after adding the file to the
+ * cache. If no stored attributes can be read, return the cached attributes
+ * when @cached is set, and zero otherwise.
+ */
+static __le32 smb2_file_attributes(struct ksmbd_tree_connect *tcon,
+				   const struct path *path, bool cached)
+{
+	struct xattr_dos_attrib da;
+
+	if (test_share_config_flag(tcon->share_conf,
+				   KSMBD_SHARE_FLAG_STORE_DOS_ATTRS) &&
+	    ksmbd_vfs_get_dos_attrib_xattr(mnt_idmap(path->mnt), path->dentry,
+					   &da) > 0)
+		return cpu_to_le32(da.attr);
+	return cached ? ksmbd_inode_fattr(path->dentry) : 0;
+}
+
 static int smb2_creat(struct ksmbd_work *work,
 		      struct path *path, char *name, int open_flags,
 		      umode_t posix_mode, bool is_dir)
@@ -4550,11 +4570,11 @@ int smb2_open(struct ksmbd_work *work)
 	char *stream_name = NULL;
 	bool file_present = false, created = false, already_permitted = false;
 	bool app_instance_id_checked = false, app_instance_closed;
-	bool stream_created = false;
+	bool stream_created = false, overwrite = false;
 	int share_ret, need_truncate = 0;
 	u64 time, alloc_size = 0;
 	umode_t posix_mode = 0;
-	__le32 daccess, maximal_access = 0;
+	__le32 daccess, maximal_access = 0, file_attrs = 0;
 	u32 dos_attr;
 	int iov_len = 0;
 
@@ -4786,6 +4806,15 @@ int smb2_open(struct ksmbd_work *work)
 		rc = -EINVAL;
 		goto err_out2;
 	}
+	overwrite = req->CreateDisposition == FILE_SUPERSEDE_LE ||
+		    req->CreateDisposition == FILE_OVERWRITE_LE ||
+		    req->CreateDisposition == FILE_OVERWRITE_IF_LE;
+
+	/* A directory open only creates or opens */
+	if (req->CreateOptions & FILE_DIRECTORY_FILE_LE && overwrite) {
+		rc = -EINVAL;
+		goto err_out2;
+	}
 
 	if (!(req->DesiredAccess & DESIRED_ACCESS_MASK)) {
 		pr_err("Invalid desired access : 0x%x\n",
@@ -4900,8 +4929,6 @@ resolve_path:
 		file_present = true;
 
 		if (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE) {
-			struct xattr_dos_attrib da;
-
 			/*
 			 * If file exists with under flags, return access
 			 * denied error.
@@ -4918,16 +4945,6 @@ resolve_path:
 					rc = -EACCES;
 					goto err_out;
 				}
-
-			if (test_share_config_flag(tcon->share_conf,
-						   KSMBD_SHARE_FLAG_STORE_DOS_ATTRS) &&
-			    ksmbd_vfs_get_dos_attrib_xattr(mnt_idmap(path.mnt),
-							 path.dentry, &da) > 0 &&
-			    da.attr & FILE_ATTRIBUTE_READONLY) {
-				rsp->hdr.Status = STATUS_CANNOT_DELETE;
-				rc = -EACCES;
-				goto err_out;
-			}
 		} else if (d_is_symlink(path.dentry)) {
 			rc = -EACCES;
 			goto err_out;
@@ -5005,7 +5022,75 @@ resolve_path:
 		goto err_out;
 	}
 
+	/* An existing directory is not overwritten */
+	if (!stream_name && file_present && overwrite &&
+	    S_ISDIR(d_inode(path.dentry)->i_mode) &&
+	    test_tree_conn_flag(tcon, KSMBD_TREE_CONN_FLAG_WRITABLE)) {
+		if (path_equal(&path, &tcon->share_conf->vfs_path)) {
+			rsp->hdr.Status = STATUS_ACCESS_DENIED;
+			rc = -EACCES;
+		} else {
+			rc = -EEXIST;
+		}
+		goto err_out;
+	}
+
 	daccess = smb_map_generic_desired_access(req->DesiredAccess);
+
+	/*
+	 * Read the existing file's attributes once for the checks below. A
+	 * named stream is looked up only later, and the POSIX extensions do
+	 * not refuse delete-on-close of a read-only file in the same way. So
+	 * for a named stream or a POSIX open, read only the stored attributes,
+	 * as before.
+	 */
+	if (file_present &&
+	    (req->CreateOptions & FILE_DELETE_ON_CLOSE_LE ||
+	     (!stream_name && !posix_ctxt &&
+	      (overwrite ||
+	       (!S_ISDIR(d_inode(path.dentry)->i_mode) &&
+		daccess & (FILE_WRITE_DATA_LE | FILE_APPEND_DATA_LE))))))
+		file_attrs = smb2_file_attributes(tcon, &path,
+						  !stream_name && !posix_ctxt);
+
+	/*
+	 * An overwrite of a file's unnamed stream keeps its hidden and system
+	 * attributes. A POSIX open does not use them.
+	 */
+	if (!stream_name && !posix_ctxt && file_present && overwrite &&
+	    file_attrs & ~req->FileAttributes &
+	    (FILE_ATTRIBUTE_HIDDEN_LE | FILE_ATTRIBUTE_SYSTEM_LE)) {
+		rsp->hdr.Status = STATUS_ACCESS_DENIED;
+		rc = -EACCES;
+		goto err_out;
+	}
+
+	/*
+	 * A read-only file refuses write access to its data. FILE_OVERWRITE
+	 * and FILE_OVERWRITE_IF write the data, so an overwrite is refused
+	 * even when the client asked only to read. FILE_SUPERSEDE needs
+	 * DELETE access instead, so a supersede is refused only when the
+	 * client asked for write access. Named streams, directories and POSIX
+	 * opens are not checked.
+	 */
+	if (!stream_name && !posix_ctxt && file_present &&
+	    !S_ISDIR(d_inode(path.dentry)->i_mode) &&
+	    (req->CreateDisposition == FILE_OVERWRITE_LE ||
+	     req->CreateDisposition == FILE_OVERWRITE_IF_LE ||
+	     daccess & (FILE_WRITE_DATA_LE | FILE_APPEND_DATA_LE)) &&
+	    file_attrs & FILE_ATTRIBUTE_READONLY_LE) {
+		rsp->hdr.Status = STATUS_ACCESS_DENIED;
+		rc = -EACCES;
+		goto err_out;
+	}
+
+	/* A read-only file is not deleted on close */
+	if (file_present && req->CreateOptions & FILE_DELETE_ON_CLOSE_LE &&
+	    file_attrs & FILE_ATTRIBUTE_READONLY_LE) {
+		rsp->hdr.Status = STATUS_CANNOT_DELETE;
+		rc = -EACCES;
+		goto err_out;
+	}
 
 	if (file_present && !(req->CreateOptions & FILE_DELETE_ON_CLOSE_LE)) {
 		rc = smb_check_perm_dacl(conn, &path, &daccess,
@@ -9232,11 +9317,17 @@ static int set_file_disposition_info(struct ksmbd_work *work,
 		return -EACCES;
 	}
 
-	if (fp->f_ci->m_fattr & FILE_ATTRIBUTE_READONLY_LE)
-		return -EACCES;
-
 	inode = file_inode(fp->filp);
 	if (file_info->DeletePending) {
+		if (fp->f_ci->m_fattr & FILE_ATTRIBUTE_READONLY_LE) {
+			struct smb2_set_info_req *req;
+			struct smb2_set_info_rsp *rsp;
+
+			WORK_BUFFERS(work, req, rsp);
+			rsp->hdr.Status = STATUS_CANNOT_DELETE;
+			return -EACCES;
+		}
+
 		if (ksmbd_has_stream_without_delete_share(fp))
 			return -ESHARE;
 
@@ -9520,11 +9611,7 @@ int smb2_set_info(struct ksmbd_work *work)
 
 err_out:
 	if (rc == -EACCES || rc == -EPERM || rc == -EXDEV) {
-		if (fp && req->InfoType == SMB2_O_INFO_FILE &&
-		    req->FileInfoClass == FILE_DISPOSITION_INFORMATION &&
-		    fp->f_ci->m_fattr & FILE_ATTRIBUTE_READONLY_LE)
-			rsp->hdr.Status = STATUS_CANNOT_DELETE;
-		else
+		if (!rsp->hdr.Status)
 			rsp->hdr.Status = STATUS_ACCESS_DENIED;
 	}
 	else if (rc == -EINVAL)

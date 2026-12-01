@@ -377,7 +377,7 @@ static ssize_t exfat_writeback_range(struct iomap_writepage_ctx *wpc,
 	int error;
 
 	error = exfat_emergency_state(inode->i_sb);
-	if (unlikely(error))
+	if (error)
 		return error;
 
 	if (offset < wpc->iomap.offset ||

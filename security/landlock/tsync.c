@@ -480,6 +480,12 @@ static void cancel_tsync_works(const struct tsync_works *works,
 	}
 }
 
+static spinlock_t *current_siglock(void)
+{
+	/* Only the current task can replace its own sighand. */
+	return &rcu_dereference_protected(current->sighand, true)->siglock;
+}
+
 /*
  * try_set_current_tsync_marker - mark the current thread group as under TSYNC
  *
@@ -489,7 +495,7 @@ static bool try_set_current_tsync_marker(void)
 {
 	struct signal_struct *const signal = current->signal;
 
-	guard(spinlock_irq)(&current->sighand->siglock);
+	guard(spinlock_irq)(current_siglock());
 
 	/*
 	 * Group-exit paths may replace all signal flags, including an active
@@ -512,7 +518,7 @@ static bool try_set_current_tsync_marker(void)
 
 static void clear_current_tsync_marker(void)
 {
-	guard(spinlock_irq)(&current->sighand->siglock);
+	guard(spinlock_irq)(current_siglock());
 
 	current->signal->flags &= ~SIGNAL_LANDLOCK_TSYNC;
 }
@@ -723,7 +729,7 @@ static void test_tsync_marker_held(struct kunit *const test)
 	KUNIT_EXPECT_TRUE(test, is_current_tsync_marker_set());
 
 	/* Clears TIF_SIGPENDING set by restart_syscall(). */
-	scoped_guard(spinlock_irq, &current->sighand->siglock)
+	scoped_guard(spinlock_irq, current_siglock())
 		recalc_sigpending();
 
 	clear_current_tsync_marker();

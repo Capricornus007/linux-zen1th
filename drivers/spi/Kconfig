@@ -120,6 +120,7 @@ config SPI_AMLOGIC_SPISG
 	tristate "Amlogic SPISG controller"
 	depends on COMMON_CLK
 	depends on ARCH_MESON || COMPILE_TEST
+	select REGMAP_MMIO
 	help
 	  This enables master mode support for the SPISG (SPI scatter-gather
 	  communication controller), which is available on platforms such as
@@ -153,6 +154,7 @@ config SPI_ARMADA_3700
 config SPI_ATCSPI200
 	tristate "Andes ATCSPI200 SPI controller"
 	depends on ARCH_ANDES || COMPILE_TEST
+	select REGMAP_MMIO
 	help
 	  SPI driver for Andes ATCSPI200 SPI controller.
 	  ATCSPI200 controller supports DMA and PIO modes. When DMA
@@ -538,6 +540,7 @@ config SPI_IMX
 config SPI_INGENIC
 	tristate "Ingenic SoCs SPI controller"
 	depends on MACH_INGENIC || COMPILE_TEST
+	select REGMAP_MMIO
 	help
 	  This enables support for the Ingenic SoCs SPI controller.
 
@@ -804,6 +807,7 @@ config SPI_NPCM_FIU
 	tristate "Nuvoton NPCM FLASH Interface Unit"
 	depends on ARCH_NPCM || COMPILE_TEST
 	depends on OF && HAS_IOMEM
+	select REGMAP_MMIO
 	help
 	  This enables support for the Flash Interface Unit SPI controller
 	  in master mode.
@@ -936,7 +940,7 @@ config SPI_PXA2XX_PCI
 config SPI_REALTEK_SNAND
 	tristate "Realtek SPI-NAND Flash Controller"
 	depends on MACH_REALTEK_RTL || COMPILE_TEST
-	select REGMAP
+	select REGMAP_MMIO
 	help
 	  This enables support for the SPI-NAND Flash controller on
 	  Realtek SoCs.
@@ -1141,6 +1145,7 @@ config SPI_STM32
 	tristate "STMicroelectronics STM32 SPI controller"
 	depends on ARCH_STM32 || COMPILE_TEST
 	select SPI_SLAVE
+	select GENERIC_ALLOCATOR
 	help
 	  SPI driver for STMicroelectronics STM32 SoCs.
 

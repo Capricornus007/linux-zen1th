@@ -69,6 +69,9 @@ static inline void update_vdso_time_data(struct vdso_time_data *vdata, struct ti
 	vdso_ts->sec	+= __iter_div64_u64_rem(nsec, (u64)NSEC_PER_SEC << tk->tkr_mono.shift,
 						&vdso_ts->nsec);
 
+	/* CLOCK_BOOTTIME_ALARM, copy of CLOCK_BOOTIME */
+	vdata->hres_coarse.basetime[CLOCK_BOOTTIME_ALARM] = *vdso_ts;
+
 	/* CLOCK_MONOTONIC_RAW */
 	vdso_ts		= &vdata->raw.basetime[CLOCK_MONOTONIC_RAW];
 	vdso_ts->sec	= tk->raw_sec;
@@ -78,6 +81,10 @@ static inline void update_vdso_time_data(struct vdso_time_data *vdata, struct ti
 	vdso_ts		= &vdata->hres_coarse.basetime[CLOCK_TAI];
 	vdso_ts->sec	= tk->xtime_sec + (s64)tk->tai_offset;
 	vdso_ts->nsec	= tk->tkr_mono.xtime_nsec;
+
+	/* CLOCK_REALTIME_ALARM, copy of CLOCK_REALTIME */
+	vdso_ts		= &vdata->hres_coarse.basetime[CLOCK_REALTIME_ALARM];
+	*vdso_ts	= vdata->hres_coarse.basetime[CLOCK_REALTIME];
 }
 
 void update_vsyscall(struct timekeeper *tk)
@@ -140,6 +147,17 @@ void update_vsyscall_tz(void)
 
 	__arch_sync_vdso_time_data(vdata);
 }
+
+#ifdef CONFIG_RTC_CLASS
+void vdso_time_enable_alarmclock(void)
+{
+	struct vdso_time_data *vdata = vdso_k_time_data;
+
+	WRITE_ONCE(vdata->alarmclock_mask, VDSO_ALARM);
+
+	__arch_sync_vdso_time_data(vdata);
+}
+#endif
 
 #ifdef CONFIG_POSIX_AUX_CLOCKS
 void vdso_time_update_aux(struct timekeeper *tk)
