@@ -396,6 +396,7 @@ pub(crate) struct Gpu<'gpu> {
     ///
     /// Must be kept declared *before* `gsp_resources`, so that its components are dropped while
     /// the GSP is still operational.
+    #[pin]
     mm: GpuMm<'gpu>,
     /// BAR1 user interface for CPU access to GPU virtual memory.
     #[pin]
@@ -557,7 +558,7 @@ impl<'gpu> Gpu<'gpu> {
             },
 
             // Create GPU memory manager owning memory management resources.
-            mm: {
+            mm <- {
                 let info = &gsp_resources.boot_result.static_info;
                 let usable_vram = info.usable_fb_regions.first().ok_or(ENODEV)?;
                 let buddy_params = GpuBuddyParams {
@@ -571,7 +572,7 @@ impl<'gpu> Gpu<'gpu> {
                     gsp_resources.spec.chipset,
                     buddy_params,
                     VramAddress::from_raw(info.total_fb_end),
-                )?
+                )
             },
 
             // Create BAR1 user interface for CPU access to GPU virtual memory.
@@ -615,18 +616,17 @@ impl<'gpu> Gpu<'gpu> {
 
     /// Runs self-tests on the constructed [`Gpu`], logging failures without failing probe.
     #[cfg(CONFIG_NOVA_CORE_SELFTESTS)]
-    pub(crate) fn run_selftests(self: Pin<&mut Self>, pdev: &pci::Device<device::Bound>) {
-        let this = self.project();
+    pub(crate) fn run_selftests(&self, pdev: &pci::Device<device::Bound>) {
         let dev = pdev.as_ref();
-        let info = &this.gsp_resources.boot_result.static_info;
+        let info = &self.gsp_resources.boot_result.static_info;
 
         if let Err(err) = crate::mm::selftest::run(
             dev,
-            this.mm,
+            &self.mm,
             &info.usable_fb_regions,
-            &this.bar_user,
+            &self.bar_user,
             info.bar1_pde_base,
-            this.spec.chipset,
+            self.spec.chipset,
         ) {
             dev_err!(dev, "self-tests failed: {:?}\n", err);
         }
