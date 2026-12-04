@@ -6343,7 +6343,7 @@ F:	Documentation/hwmon/powerz.rst
 F:	drivers/hwmon/powerz.c
 
 CHARLIEPLEX KEYPAD DRIVER
-M:	Hugo Villeneuve <hvilleneuve@dimonoff.com>
+M:	Hugo Villeneuve <hugo@hugovil.com>
 S:	Supported
 W:	http://www.mosaic-industries.com/embedded-systems/microcontroller-projects/electronic-circuits/matrix-keypad-scan-decode
 F:	Documentation/devicetree/bindings/input/gpio-charlieplex-keypad.yaml
@@ -12810,6 +12810,7 @@ F:	drivers/i3c/master/i3c-master-cdns.c
 I3C DRIVER FOR RENESAS
 M:	Wolfram Sang <wsa+renesas@sang-engineering.com>
 M:	Tommaso Merciai <tommaso.merciai.xr@bp.renesas.com>
+L:	linux-renesas-soc@vger.kernel.org
 S:	Supported
 F:	Documentation/devicetree/bindings/i3c/renesas,i3c.yaml
 F:	drivers/i3c/master/renesas-i3c.c
@@ -22028,7 +22029,7 @@ PCIE DRIVER FOR HISILICON STB
 M:	Shawn Guo <shawnguo@kernel.org>
 L:	linux-pci@vger.kernel.org
 S:	Maintained
-F:	Documentation/devicetree/bindings/pci/hisilicon-histb-pcie.txt
+F:	Documentation/devicetree/bindings/pci/hisilicon,hi3798cv200-pcie.yaml
 F:	drivers/pci/controller/dwc/pcie-histb.c
 
 PCIE DRIVER FOR INTEL KEEM BAY
@@ -23566,13 +23567,6 @@ L:	linux-wireless@vger.kernel.org
 S:	Supported
 W:	https://wireless.docs.kernel.org/en/latest/en/users/drivers/wcn36xx.html
 F:	drivers/net/wireless/ath/wcn36xx/
-
-QUANTENNA QTNFMAC WIRELESS DRIVER
-M:	Igor Mitsyanko <imitsyanko@quantenna.com>
-R:	Sergey Matyukevich <geomatsi@gmail.com>
-L:	linux-wireless@vger.kernel.org
-S:	Maintained
-F:	drivers/net/wireless/quantenna/
 
 QUIC PROTOCOL
 M:	Xin Long <lucien.xin@gmail.com>
@@ -28357,7 +28351,7 @@ F:	Documentation/devicetree/bindings/iio/adc/ti,ads1262.yaml
 F:	drivers/iio/adc/ti-ads1262.c
 
 TI ADS7924 ADC DRIVER
-M:	Hugo Villeneuve <hvilleneuve@dimonoff.com>
+M:	Hugo Villeneuve <hugo@hugovil.com>
 L:	linux-iio@vger.kernel.org
 S:	Supported
 F:	Documentation/devicetree/bindings/iio/adc/ti,ads7924.yaml

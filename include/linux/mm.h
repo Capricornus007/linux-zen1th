@@ -1780,8 +1780,7 @@ static inline bool vma_flags_can_merge(const vma_flags_t *flags)
 	 * mapping not embodied in any attribute of the VMA.
 	 *
 	 * Additionally, private (CoW) PFN maps encode the source PFN of the
-	 * range in the anonymous page offset, which may otherwise cause
-	 * spurious merges.
+	 * range in vma->vm_pgoff, which may otherwise cause spurious merges.
 	 */
 	if (!vma_flags_is_mm_backed(flags))
 		return false;
@@ -4622,7 +4621,8 @@ static inline unsigned long vma_pages(const struct vm_area_struct *vma)
  * If @vma is a MAP_PRIVATE file-backed mapping, then this returns the
  * page offset within the file.
  *
- * Edge cases: nommu does not abide by these.
+ * Edge cases: nommu does not abide by these and CoW MAP_PRIVATE-pfnmap regions
+ * have their page offset set to the first PFN in the range.
  *
  * Returns: The page offset of the start of @vma.
  */
@@ -4675,10 +4675,6 @@ static inline pgoff_t vma_last_pgoff(const struct vm_area_struct *vma)
  *
  * This value is used for tracking MAP_PRIVATE file-backed mappings by their
  * anonymous page offset.
- *
- * Edge cases: unmergeable VMAs keep their anonymous page offset when moved
- * while unfaulted, and CoW MAP_PRIVATE-pfnmap regions have it set to the
- * first PFN in the range.
  *
  * Returns: The anonymous page offset of the start of @vma.
  */

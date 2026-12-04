@@ -37,6 +37,7 @@
 #include <linux/xattr.h>
 #include <linux/key.h>
 #include <linux/ftrace.h>
+#include <linux/u64_stats_sync.h>
 #include <asm/rqspinlock.h>
 
 struct bpf_verifier_env;
@@ -182,6 +183,7 @@ struct bpf_map_ops {
 	int (*map_set_for_each_callback_args)(struct bpf_verifier_env *env,
 					      struct bpf_func_state *caller,
 					      struct bpf_func_state *callee);
+	/* It has an unwind label for callback_fn, which may unwind, see bpf_call_cb() */
 	long (*map_for_each_callback)(struct bpf_map *map,
 				     bpf_callback_t callback_fn,
 				     void *callback_ctx, u64 flags);
@@ -1733,6 +1735,9 @@ void bpf_jit_uncharge_modmem(u32 size);
 bool bpf_prog_has_trampoline(const struct bpf_prog *prog);
 bool bpf_insn_is_indirect_target(const struct bpf_verifier_env *env, const struct bpf_prog *prog,
 				 int insn_idx);
+bool bpf_insn_fault_unwinds(const struct bpf_verifier_env *env, const struct bpf_prog *prog,
+			    int insn_idx);
+int bpf_prog_fault_pad(const struct bpf_verifier_env *env, const struct bpf_prog *prog);
 u16 bpf_out_stack_arg_cnt(const struct bpf_verifier_env *env, const struct bpf_prog *prog);
 #else
 static inline int bpf_trampoline_link_prog(struct bpf_tramp_node *node,
@@ -1805,8 +1810,9 @@ struct bpf_func_info_aux {
 	bool ret_reg_pair;
 	/* The code of a static function loads stack arguments */
 	bool stack_args;
-	bool called[BPF_FUNC_CTX_CNT];
-	bool verified[BPF_FUNC_CTX_CNT];
+	/* by and for which main prog, see subprog_caller() */
+	u32 called[BPF_FUNC_CTX_CNT];
+	u32 verified[BPF_FUNC_CTX_CNT];
 	bool called_with_pkt_ptrs;
 	/* what the callers of a global function are checked against */
 	struct bpf_subprog_arg_info args[MAX_BPF_FUNC_REG_ARGS];
@@ -1908,25 +1914,57 @@ struct bpf_prog_aux {
 	atomic64_t refcnt;
 	u32 used_map_cnt;
 	u32 used_btf_cnt;
-	u32 max_ctx_offset;
-	u32 max_pkt_offset;
-	u32 max_tp_access;
-	u32 stack_depth;
 	u32 id;
 	u32 func_cnt; /* used by non-func prog as the number of func progs */
-	u32 real_func_cnt; /* includes hidden progs, only used for JIT and freeing progs */
+	u32 exception_callback_subprog; /* index in func[], 0 if there is none */
 	u32 func_idx; /* 0 for non-func prog, the index in func array for func prog */
+	u32 subprog_start;
+	u32 entry_cnt; /* main progs whose code it has, see struct bpf_prog_entry */
+	struct bpf_prog **entries; /* while they are loaded */
+	struct bpf_prog *entry; /* what the symbol of this prog or func is the code of */
+	/*
+	 * Up to recursion_detected: where the prog is attached, all that check_attach_btf_id()
+	 * writes for types that can have entries. Each entry has its own, see enter_main().
+	 */
 	u32 attach_btf_id; /* in-kernel BTF type id to attach to */
 	u32 attach_st_ops_member_off;
 	u32 ctx_arg_info_size;
+	bool attach_btf_trace; /* true if attaching to BTF-enabled raw tp */
+	bool priv_stack_requested;
+	struct btf *attach_btf;
+	struct bpf_ctx_arg_aux *ctx_arg_info;
+	/* BTF_KIND_FUNC_PROTO for valid attach_btf_id */
+	const struct btf_type *attach_func_proto;
+	/* function name for valid attach_btf_id */
+	const char *attach_func_name;
+	const struct bpf_struct_ops *st_ops;
+	/* callback if recursion is detected */
+	void (*recursion_detected)(struct bpf_prog *prog);
+	/*
+	 * Up to cgroup_storage: what the verifier has found in the insns, for those who attach
+	 * and run the prog. An entry gets it from its owner, see finish_entry().
+	 */
+	u32 max_ctx_offset;
+	u32 max_pkt_offset;
+	u32 max_tp_access;
 	u32 max_rdonly_access;
 	u32 max_rdwr_access;
 	/* [min, max): the bytes of a rdwr buffer that may be written */
 	u32 min_rdwr_write;
 	u32 max_rdwr_write;
-	u32 subprog_start;
-	struct btf *attach_btf;
-	struct bpf_ctx_arg_aux *ctx_arg_info;
+	u32 stack_depth;
+	/*
+	 * The size of the stack in arena that the program needs, a multiple of
+	 * the page size. 0 when r12 is not used.
+	 */
+	u32 arena_stack_size;
+	bool sleepable_async_cb; /* has a bpf_wq or bpf_task_work callback */
+	bool tail_call_reachable;
+	bool jits_use_priv_stack;
+	bool changes_pkt_data;
+	bool might_sleep;
+	bool kprobe_write_ctx;
+	struct bpf_map *cgroup_storage[MAX_BPF_CGROUP_STORAGE_TYPE];
 	void __percpu *priv_stack_ptr;
 	struct mutex dst_mutex; /* protects dst_* pointers below, *after* prog becomes visible */
 	struct bpf_prog *dst_prog;
@@ -1937,27 +1975,19 @@ struct bpf_prog_aux {
 	bool verifier_zext; /* Zero extensions has been inserted by verifier. */
 	bool dev_bound; /* Program is bound to the netdev. */
 	bool offload_requested; /* Program is bound and offloaded to the netdev. */
-	bool attach_btf_trace; /* true if attaching to BTF-enabled raw tp */
 	bool attach_tracing_prog; /* true if tracing another tracing program */
 	bool tramp_linked; /* true if it was ever linked to a trampoline */
-	bool sleepable_async_cb; /* has a bpf_wq or bpf_task_work callback */
 	bool func_proto_unreliable;
-	bool tail_call_reachable;
 	bool xdp_has_frags;
-	bool exception_cb;
-	bool exception_boundary;
-	bool jits_use_priv_stack;
-	bool priv_stack_requested;
-	bool changes_pkt_data;
+	bool async_cb;
 	bool has_prologue;
-	bool might_sleep;
-	bool might_throw;
 	bool can_unwind;
 	/* frames of recursive subprogs can be on the stack when it is called */
 	bool in_recursion;
-	bool kprobe_write_ctx;
 	/* has insns that work with the arena base, see bpf_prog_has_arena_insns() */
 	bool uses_arena_insns;
+	/* one of the entries of main_prog_aux, or the func that has its code */
+	bool is_entry;
 	struct {
 		s32 keyring_serial;
 		u8 keyring_type;
@@ -1966,18 +1996,8 @@ struct bpf_prog_aux {
 	u64 prog_array_member_cnt; /* counts how many times as member of prog_array */
 	struct mutex ext_mutex; /* mutex for freplace_link_cnt and prog_array_member_cnt */
 	struct bpf_arena *arena;
-	/*
-	 * The size of the stack in arena that the program needs, a multiple of
-	 * the page size. 0 when r12 is not used.
-	 */
-	u32 arena_stack_size;
-	/* a callback that takes a stack in arena, like the main program does */
+	/* the main program or a callback, it takes a stack in arena */
 	bool arena_stack_entry;
-	void (*recursion_detected)(struct bpf_prog *prog); /* callback if recursion is detected */
-	/* BTF_KIND_FUNC_PROTO for valid attach_btf_id */
-	const struct btf_type *attach_func_proto;
-	/* function name for valid attach_btf_id */
-	const char *attach_func_name;
 	struct bpf_prog **func;
 	struct bpf_prog_aux *main_prog_aux;
 	/* main prog: there when the prog has timed may_goto */
@@ -1992,7 +2012,6 @@ struct bpf_prog_aux {
 #endif
 	struct bpf_ksym ksym;
 	const struct bpf_prog_ops *ops;
-	const struct bpf_struct_ops *st_ops;
 	struct bpf_map **used_maps;
 	struct mutex used_maps_mutex; /* mutex for used_maps and used_map_cnt */
 	struct btf_mod_pair *used_btfs;
@@ -2001,10 +2020,7 @@ struct bpf_prog_aux {
 	u64 load_time; /* ns since boottime */
 	u32 verified_insns;
 	int cgroup_atype; /* enum cgroup_bpf_attach_type */
-	struct bpf_map *cgroup_storage[MAX_BPF_CGROUP_STORAGE_TYPE];
 	char name[BPF_OBJ_NAME_LEN];
-	u64 (*bpf_exception_cb)(u64 cookie, u64 sp, u64 bp, u64, u64);
-	u16 stack_arg_sp_adjust;
 	u16 freplace_link_cnt; /* counts freplace links extending this prog */
 #ifdef CONFIG_SECURITY
 	void *security;
@@ -2045,6 +2061,8 @@ struct bpf_prog_aux {
 	struct module *mod;
 	u32 num_exentries;
 	struct exception_table_entry *extable;
+	/* the address of the landing pad that releases nothing, see bpf_arena_fault() */
+	unsigned long fault_pad;
 	union {
 		struct work_struct work;
 		struct rcu_head	rcu;
@@ -2053,7 +2071,16 @@ struct bpf_prog_aux {
 	struct bpf_stream *stream[2];
 	spinlock_t st_ops_assoc_lock; /* protects st_ops_assoc */
 	struct bpf_map __rcu *st_ops_assoc;
+	u32 st_ops_links; /* of entries in st_ops_assoc */
 };
+
+struct bpf_prog_stats {
+	u64_stats_t cnt;
+	u64_stats_t nsecs;
+	u64_stats_t misses;
+	struct u64_stats_sync syncp;
+	int active; /* PREEMPT_RT only, see bpf_prog_enter_run_ctx() */
+} __aligned(2 * sizeof(u64));
 
 struct bpf_prog {
 	u16			pages;		/* Number of allocated pages */
@@ -2294,6 +2321,27 @@ struct btf_member;
  *	      reason, if this callback is not defined, the check is skipped as
  *	      the struct_ops map will have final verification performed in
  *	      @reg.
+ * @cancelled: A callback that is invoked when the kernel has cancelled a
+ *	       program of this struct_ops, or an async callback of one: it
+ *	       ended the program early, at a loop that ran out of time, a
+ *	       recursion that is too deep, a fault in arena or bpf_throw(). The
+ *	       program has released what it held but has not finished its work.
+ *	       It is about to return the value of @cancelled_retval, or the
+ *	       argument of bpf_throw(). The callback is passed the main program.
+ *	       It runs in the context of the code that called the program, with
+ *	       the locks that this code holds, and it can be reentered. It must
+ *	       not sleep or take a lock that is held around a call of a
+ *	       program. A program holds a reference on @owner, so the callback
+ *	       can run when no struct_ops map is left.
+ * @cancelled_retval: A callback that the verifier invokes when it loads a
+ *		      program. It returns the value that the program returns
+ *		      when the kernel cancels it, for a member where 0 would be
+ *		      wrong, and 0 otherwise. The member is
+ *		      prog->aux->attach_st_ops_member_off. The value becomes a
+ *		      constant in the program, so it must depend on nothing but
+ *		      the member. The callback is invoked only for a member that
+ *		      returns an integer. If it is not defined, a cancelled
+ *		      program returns 0.
  * @cfi_stubs: Pointer to a structure of stub functions for CFI. These stubs
  *	       provide the correct Control Flow Integrity hashes for the
  *	       trampolines generated by BPF struct_ops.
@@ -2330,6 +2378,8 @@ struct bpf_struct_ops {
 	void (*unreg)(void *kdata, struct bpf_link *link);
 	int (*update)(void *kdata, void *old_kdata, struct bpf_link *link);
 	int (*validate)(void *kdata);
+	void (*cancelled)(const struct bpf_prog *prog);
+	int (*cancelled_retval)(const struct bpf_prog *prog);
 	void *cfi_stubs;
 	struct module *owner;
 	const char *name;
@@ -2409,7 +2459,7 @@ int bpf_struct_ops_supported(const struct bpf_struct_ops *st_ops, u32 moff);
 int bpf_struct_ops_map_sys_lookup_elem(struct bpf_map *map, void *key,
 				       void *value);
 u32 bpf_struct_ops_map_update_size(const struct bpf_map *map);
-int bpf_struct_ops_resolve_attach(struct btf **btf, union bpf_attr *attr);
+int bpf_struct_ops_resolve_attach(struct btf **btf, u32 *id, u32 *member_idx);
 int bpf_struct_ops_prepare_trampoline(struct bpf_tramp_nodes *tnodes,
 				      struct bpf_tramp_node *node,
 				      const struct btf_func_model *model,
@@ -2494,8 +2544,7 @@ static inline u32 bpf_struct_ops_map_update_size(const struct bpf_map *map)
 	return map->value_size;
 }
 
-static inline int bpf_struct_ops_resolve_attach(struct btf **btf,
-						union bpf_attr *attr)
+static inline int bpf_struct_ops_resolve_attach(struct btf **btf, u32 *id, u32 *member_idx)
 {
 	return -EOPNOTSUPP;
 }
@@ -2859,10 +2908,12 @@ static __always_inline void bpf_reset_run_ctx(struct bpf_run_ctx *old_ctx)
  * task they interrupt, so recursion through them is caught too.
  *
  * A program with per-CPU state (prog->percpu_state) runs with preemption
- * disabled, so that no other run of it starts on this CPU before it exits. A
- * sleepable one has to use bpf_preempt_disable() itself. The frame of a
- * non-sleepable one is linked only while preemption is disabled: a task switch
- * runs the scheduler, and a program there must not find @prog in the chain.
+ * disabled, so that no other run of it starts on this CPU before it exits, and
+ * its frame is linked only while preemption is disabled: a task switch runs the
+ * scheduler, and a program there must not find @prog in the chain. On
+ * PREEMPT_RT it stays preemptible, and a per-CPU counter refuses another run of
+ * it on this CPU instead. A sleepable one has to use bpf_preempt_disable()
+ * itself.
  *
  * Returns false if @prog must not run. Call bpf_prog_exit_run_ctx() either way.
  * Always inline: the callers are notrace.
@@ -2877,10 +2928,12 @@ static __always_inline bool bpf_prog_enter_run_ctx(struct bpf_prog *prog,
 #endif
 	run_ctx->saved_run_ctx = old_ctx;
 	run_ctx->prog = prog;
-	if (prog->percpu_state) {
-		if (!prog->sleepable)
+	/* sleepable prog should be using explicit bpf_preempt_disable() */
+	if (prog->percpu_state && !prog->sleepable) {
+		if (!IS_ENABLED(CONFIG_PREEMPT_RT))
 			preempt_disable_notrace();
-		/* sleepable prog should be using explicit bpf_preempt_disable() */
+		else if (this_cpu_inc_return(prog->stats->active) != 1)
+			return false;
 	}
 	for (ctx = old_ctx; ctx; ctx = ctx->saved_run_ctx) {
 		if (ctx->prog == prog)
@@ -2899,10 +2952,12 @@ static __always_inline void bpf_prog_exit_run_ctx(struct bpf_prog *prog,
 						  struct bpf_run_ctx *run_ctx)
 {
 	bpf_reset_run_ctx(run_ctx->saved_run_ctx);
-	if (!prog->percpu_state)
+	if (!prog->percpu_state || prog->sleepable)
 		return;
-	if (!prog->sleepable)
+	if (!IS_ENABLED(CONFIG_PREEMPT_RT))
 		preempt_enable_notrace();
+	else
+		this_cpu_dec(prog->stats->active);
 }
 
 /* BPF program asks to bypass CAP_NET_BIND_SERVICE in bind. */
@@ -3400,6 +3455,7 @@ int bpf_check_uarg_tail_zero(bpfptr_t uaddr, size_t expected_size,
 struct bpf_log_attr;
 int bpf_check(struct bpf_prog **fp, union bpf_attr *attr, bpfptr_t uattr,
 	      struct bpf_log_attr *attr_log);
+int bpf_prog_alloc_entries(struct bpf_prog *prog, union bpf_attr *attr, bpfptr_t uattr);
 
 #ifndef CONFIG_BPF_JIT_ALWAYS_ON
 int bpf_patch_call_args(struct bpf_insn *insn, u32 stack_depth);
@@ -3576,7 +3632,8 @@ void bpf_dynptr_init(struct bpf_dynptr_kern *ptr, void *data,
 		     enum bpf_dynptr_type type, u32 offset, u32 size);
 void bpf_dynptr_set_null(struct bpf_dynptr_kern *ptr);
 void bpf_dynptr_set_rdonly(struct bpf_dynptr_kern *ptr);
-void bpf_prog_report_arena_violation(bool write, unsigned long addr, unsigned long fault_ip);
+unsigned long bpf_arena_fault(bool write, unsigned long addr, unsigned long fault_ip,
+			      unsigned long end, bool unwinds);
 
 static __always_inline u32
 bpf_prog_run_array_sleepable(const struct bpf_prog_array *array,
@@ -3917,9 +3974,11 @@ static inline void bpf_dynptr_set_rdonly(struct bpf_dynptr_kern *ptr)
 {
 }
 
-static inline void bpf_prog_report_arena_violation(bool write, unsigned long addr,
-						   unsigned long fault_ip)
+static inline unsigned long bpf_arena_fault(bool write, unsigned long addr,
+					    unsigned long fault_ip, unsigned long end,
+					    bool unwinds)
 {
+	return end;
 }
 #endif /* CONFIG_BPF_SYSCALL */
 
@@ -4476,6 +4535,7 @@ int bpf_try_get_buffers(struct bpf_bprintf_buffers **bufs);
 void bpf_put_buffers(void);
 
 int bpf_prog_stream_init(struct bpf_prog *prog, gfp_t gfp_extra_flags);
+void bpf_prog_stream_share(struct bpf_prog *entry, struct bpf_prog *owner);
 void bpf_prog_stream_free(struct bpf_prog *prog);
 int bpf_prog_stream_read(struct bpf_prog *prog, enum bpf_stream_id stream_id, void __user *buf, u32 len);
 int bpf_prog_stream_new_fd(struct bpf_prog *prog, enum bpf_stream_id stream_id, u32 flags);
@@ -4522,7 +4582,7 @@ static inline gfp_t bpf_memcg_flags(gfp_t flags)
 
 static inline bool bpf_is_subprog(const struct bpf_prog *prog)
 {
-	return prog->aux->func_idx != 0;
+	return prog->aux->func_idx != 0 && !prog->aux->is_entry;
 }
 
 const struct bpf_line_info *bpf_find_linfo(const struct bpf_prog *prog, u32 insn_off);
@@ -4539,6 +4599,7 @@ void bpf_get_linfo_source(struct btf *btf, const struct bpf_line_info *linfo,
 int bpf_prog_get_file_line(struct bpf_prog *prog, unsigned long ip, const char **filep,
 			   const char **linep, int *nump);
 struct bpf_prog *bpf_prog_find_from_stack(void);
+struct bpf_prog *bpf_prog_find_main(const struct bpf_prog *prog);
 
 int bpf_insn_array_init(struct bpf_map *map, const struct bpf_prog *prog);
 int bpf_insn_array_ready(struct bpf_map *map);

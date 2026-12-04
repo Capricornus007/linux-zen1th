@@ -593,6 +593,13 @@ static int btintel_pcie_yoyo_parse_region(struct btintel_pcie_yoyo_ctx *ctx,
 		return 0;
 	}
 
+	/* An unbounded size from the file would wrap the dump allocation size */
+	if (size > BTINTEL_PCIE_YOYO_REGION_MAX_SIZE) {
+		BT_WARN("YoYo: region id=%u size %u exceeds cap %u, skipping",
+			region_id, size, BTINTEL_PCIE_YOYO_REGION_MAX_SIZE);
+		return 0;
+	}
+
 	region = kzalloc(sizeof(*region), GFP_KERNEL);
 	if (!region)
 		return -ENOMEM;
@@ -663,7 +670,9 @@ static int btintel_pcie_yoyo_parse_hcmd(struct btintel_pcie_yoyo_ctx *ctx,
 	}
 
 	time_point = get_unaligned_le32(&tlv->time_point);
-	if (time_point != BTINTEL_PCIE_TP_AFTER_ALIVE) {
+	if (time_point != BTINTEL_PCIE_TP_AFTER_ALIVE &&
+	    time_point != BTINTEL_PCIE_TP_HOST_D3_START &&
+	    time_point != BTINTEL_PCIE_TP_HOST_D3_END) {
 		BT_WARN("YoYo: skipping hcmd for timepoint %u", time_point);
 		return 0;
 	}
@@ -699,6 +708,67 @@ static int btintel_pcie_yoyo_parse_hcmd(struct btintel_pcie_yoyo_ctx *ctx,
 	       hcmd->time_point, hcmd->period_msec, hcmd->cmd_len);
 
 	list_add_tail(&hcmd->list, &ctx->hcmd_list);
+	return 0;
+}
+
+static int btintel_pcie_yoyo_parse_trigger(struct btintel_pcie_yoyo_ctx *ctx,
+					   const struct btintel_pcie_tlv_trigger *tlv,
+					   u32 len)
+{
+	u32 fixed_size = sizeof(*tlv) - sizeof(struct btintel_pcie_tlv_hdr);
+	struct btintel_pcie_yoyo_trigger *old_trigger, *trigger;
+	u32 domain, time_point, version;
+
+	if (len < fixed_size) {
+		BT_WARN("YoYo: trigger tlv is too short or Invalid");
+		return -EBADMSG;
+	}
+
+	domain = get_unaligned_le32(&tlv->dbg_hdr.domain);
+	version = get_unaligned_le32(&tlv->dbg_hdr.tlv_data_version);
+	if (domain != BTINTEL_PCIE_DOMAIN_BT ||
+	    version != BTINTEL_PCIE_TRIGGER_TLV_VERSION) {
+		BT_WARN("YoYo: unsupported trigger domain/version (%u/%u), skipping",
+			domain, version);
+		return 0;
+	}
+
+	time_point = get_unaligned_le32(&tlv->time_point);
+	if (time_point <= BTINTEL_PCIE_TP_INVALID ||
+	    time_point >= BTINTEL_PCIE_TP_MAX_NUM) {
+		BT_WARN("YoYo: invalid trigger timepoint %u, skipping",
+			time_point);
+		return 0;
+	}
+
+	trigger = kzalloc_obj(*trigger, GFP_KERNEL);
+	if (!trigger)
+		return -ENOMEM;
+
+	/* Phase 1 consumes only the timepoint, trigger_reason, and the region
+	 * mask. Remaining TLV fields stay unparsed.
+	 */
+	trigger->time_point = time_point;
+	trigger->trigger_reason = get_unaligned_le32(&tlv->trigger_reason);
+	trigger->regions_mask[0] = get_unaligned_le32(&tlv->regions_list_mask[0]);
+	trigger->regions_mask[1] = get_unaligned_le32(&tlv->regions_list_mask[1]);
+
+	BT_DBG("YoYo: trigger tp=%u reason=%u regions=0x%08x%08x",
+	       trigger->time_point, trigger->trigger_reason,
+	       trigger->regions_mask[1], trigger->regions_mask[0]);
+
+	/* Lookup returns the first match, so a later duplicate must replace
+	 * the earlier entry rather than sit unreachable behind it.
+	 */
+	list_for_each_entry(old_trigger, &ctx->trigger_list, list) {
+		if (old_trigger->time_point == time_point) {
+			list_replace(&old_trigger->list, &trigger->list);
+			kfree(old_trigger);
+			return 0;
+		}
+	}
+
+	list_add_tail(&trigger->list, &ctx->trigger_list);
 	return 0;
 }
 
@@ -752,6 +822,8 @@ static int btintel_pcie_yoyo_parse_tlv_buffer(struct btintel_pcie_yoyo_ctx *ctx,
 			ret = btintel_pcie_yoyo_parse_hcmd(ctx, (const void *)tlv, len);
 			break;
 		case BTINTEL_PCIE_TLV_TYPE_DBG_TRIGGER:
+			ret = btintel_pcie_yoyo_parse_trigger(ctx, (const void *)tlv, len);
+			break;
 		case BTINTEL_PCIE_TLV_TYPE_DBG_PRESET_OVERRIDE:
 			BT_DBG("YoYo: valid tlv type 0x%x len=%u", type, len);
 			break;
@@ -811,6 +883,7 @@ EXPORT_SYMBOL_GPL(btintel_pcie_yoyo_init);
 void btintel_pcie_yoyo_cleanup(struct btintel_pcie_yoyo_ctx *ctx)
 {
 	struct btintel_pcie_yoyo_config_set *config_set, *config_tmp;
+	struct btintel_pcie_yoyo_trigger *trigger, *trigger_tmp;
 	struct btintel_pcie_yoyo_region *region, *region_tmp;
 	struct btintel_pcie_yoyo_hcmd *hcmd, *hcmd_tmp;
 
@@ -842,6 +915,15 @@ void btintel_pcie_yoyo_cleanup(struct btintel_pcie_yoyo_ctx *ctx)
 		kfree(hcmd->cmd_data);
 		kfree(hcmd);
 	}
+
+	list_for_each_entry_safe(trigger, trigger_tmp, &ctx->trigger_list, list) {
+		list_del(&trigger->list);
+		kfree(trigger);
+	}
+
+	ctx->active_regions_valid = false;
+	memset(ctx->active_regions_mask, 0, sizeof(ctx->active_regions_mask));
+
 	mutex_unlock(&ctx->lock);
 }
 EXPORT_SYMBOL_GPL(btintel_pcie_yoyo_cleanup);
@@ -902,6 +984,136 @@ int btintel_pcie_yoyo_load_and_parse(struct btintel_pcie_yoyo_ctx *ctx,
 	return 0;
 }
 EXPORT_SYMBOL_GPL(btintel_pcie_yoyo_load_and_parse);
+
+/* Look up the trigger configured for a timepoint */
+const struct btintel_pcie_yoyo_trigger *
+btintel_pcie_yoyo_find_trigger(struct btintel_pcie_yoyo_ctx *ctx,
+			       enum btintel_pcie_dbg_timepoint tp)
+{
+	struct btintel_pcie_yoyo_trigger *t;
+
+	if (!ctx || !ctx->enabled)
+		return NULL;
+
+	list_for_each_entry(t, &ctx->trigger_list, list) {
+		if (t->time_point == tp)
+			return t;
+	}
+	return NULL;
+}
+EXPORT_SYMBOL_GPL(btintel_pcie_yoyo_find_trigger);
+
+/* select the configured DBGC regions */
+void btintel_pcie_yoyo_get_dram_regions_mask(struct btintel_pcie_yoyo_ctx *ctx,
+					     u32 *mask)
+{
+	struct btintel_pcie_yoyo_region *region;
+
+	mask[0] = 0;
+	mask[1] = 0;
+
+	if (!ctx || !ctx->enabled)
+		return;
+
+	list_for_each_entry(region, &ctx->region_list, list) {
+		if (region->type != BTINTEL_PCIE_REGION_DRAM_BUF)
+			continue;
+
+		if (region->region_id >= BTINTEL_PCIE_REGION_LIST_SIZE * 32)
+			continue;
+
+		mask[region->region_id / 32] |= BIT(region->region_id % 32);
+	}
+}
+EXPORT_SYMBOL_GPL(btintel_pcie_yoyo_get_dram_regions_mask);
+
+/* Region types the dump path can emit. The parser accepts every type the
+ * file may carry, so a region of any other type must not claim its ID.
+ */
+static bool btintel_pcie_yoyo_region_dumpable(const struct btintel_pcie_yoyo_region *region)
+{
+	return region->type == BTINTEL_PCIE_REGION_DEVICE_MEM ||
+	       region->type == BTINTEL_PCIE_REGION_DRAM_BUF;
+}
+
+/* Check if a region TLV claims region_id */
+bool btintel_pcie_yoyo_region_configured(struct btintel_pcie_yoyo_ctx *ctx,
+					 u32 region_id)
+{
+	struct btintel_pcie_yoyo_region *region;
+
+	if (!ctx || !ctx->enabled)
+		return false;
+
+	list_for_each_entry(region, &ctx->region_list, list) {
+		if (region->region_id == region_id)
+			return btintel_pcie_yoyo_region_dumpable(region);
+	}
+
+	return false;
+}
+EXPORT_SYMBOL_GPL(btintel_pcie_yoyo_region_configured);
+
+/*
+ * Check if a region should be dumped.
+ * A NULL dump_regions means no trigger was latched and dump all.
+ * A non-NULL all-zero mask is a trigger that selected nothing, and collects no region.
+ * ex: DRAM_MONITOR3 (DBGC3): word 1 and bit 29 : (mask[1] & 0x20000000)
+ */
+bool btintel_pcie_yoyo_region_active(const u32 *dump_regions, u32 region_id)
+{
+	u32 word = region_id / 32;
+	u32 bit = region_id % 32;
+
+	/* If no trigger was latched, consider the region active by default */
+	if (!dump_regions)
+		return true;
+
+	return !!(dump_regions[word] & BIT(bit));
+}
+EXPORT_SYMBOL_GPL(btintel_pcie_yoyo_region_active);
+
+/* Regions the firmware reports through the mailbox TLVs. On an assert these
+ * are the primary evidence, so they are collected regardless of the trigger
+ * mask, whether the definition comes from a REGION TLV or the mailbox.
+ */
+bool btintel_pcie_yoyo_is_fixed_region(u32 region_id)
+{
+	switch (region_id) {
+	case BTINTEL_PCIE_INI_ID_EXCEPTION_EVT:
+	case BTINTEL_PCIE_INI_ID_SMEM:
+	case BTINTEL_PCIE_INI_ID_DCCM:
+	case BTINTEL_PCIE_INI_ID_SDS:
+	case BTINTEL_PCIE_INI_ID_SDS_IOSF:
+	case BTINTEL_PCIE_INI_ID_ECL:
+		return true;
+	default:
+		return false;
+	}
+}
+EXPORT_SYMBOL_GPL(btintel_pcie_yoyo_is_fixed_region);
+
+/* convert timepoint enum to string */
+const char *btintel_pcie_yoyo_tp_str(enum btintel_pcie_dbg_timepoint tp)
+{
+	switch (tp) {
+	case BTINTEL_PCIE_TP_EARLY:			return "EARLY";
+	case BTINTEL_PCIE_TP_AFTER_ALIVE:		return "AFTER_ALIVE";
+	case BTINTEL_PCIE_TP_FW_ASSERT:			return "FW_ASSERT";
+	case BTINTEL_PCIE_TP_FW_HW_ERROR:		return "FW_HW_ERROR";
+	case BTINTEL_PCIE_TP_FW_RSP_OR_NOTIF:		return "FW_RSP_OR_NOTIF";
+	case BTINTEL_PCIE_TP_USER_TRIGGER:		return "USER_TRIGGER";
+	case BTINTEL_PCIE_TP_PERIODIC:			return "PERIODIC";
+	case BTINTEL_PCIE_TP_HOST_ASSERT:		return "HOST_ASSERT";
+	case BTINTEL_PCIE_TP_HOST_ALIVE_TIMEOUT:	return "HOST_ALIVE_TIMEOUT";
+	case BTINTEL_PCIE_TP_HOST_DEVICE_ENABLE:	return "HOST_DEVICE_ENABLE";
+	case BTINTEL_PCIE_TP_HOST_DEVICE_DISABLE:	return "HOST_DEVICE_DISABLE";
+	case BTINTEL_PCIE_TP_HOST_D3_START:		return "HOST_D3_START";
+	case BTINTEL_PCIE_TP_HOST_D3_END:		return "HOST_D3_END";
+	default:					return "UNKNOWN";
+	}
+}
+EXPORT_SYMBOL_GPL(btintel_pcie_yoyo_tp_str);
 
 /**
  * btintel_pcie_yoyo_get_buf_alloc - Query buffer allocation config for a DBGC

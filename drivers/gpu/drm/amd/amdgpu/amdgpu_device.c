@@ -81,6 +81,7 @@
 #include "amdgpu_reset.h"
 #include "amdgpu_virt.h"
 #include "amdgpu_dev_coredump.h"
+#include "amdgpu_trap.h"
 
 #include <linux/suspend.h>
 #include <drm/task_barrier.h>
@@ -2122,6 +2123,9 @@ static int amdgpu_device_ip_early_init(struct amdgpu_device *adev)
 	if (adev->firmware.load_type == AMDGPU_FW_LOAD_PSP)
 		amdgpu_psp_init_fw_variant(adev);
 
+	/* Enable TMZ based on IP_VERSION */
+	amdgpu_gmc_tmz_set(adev);
+
 	total = true;
 	for (i = 0; i < adev->num_ip_blocks; i++) {
 		ip_block = &adev->ip_blocks[i];
@@ -2602,6 +2606,14 @@ static int amdgpu_device_ip_init(struct amdgpu_device *adev)
 	amdgpu_fru_get_product_info(adev);
 
 	r = amdgpu_cper_init(adev);
+	if (r)
+		goto init_failed;
+
+	r = amdgpu_trap_init(adev);
+	if (r == -EOPNOTSUPP)
+		r = 0;
+	else if (r)
+		goto init_failed;
 
 init_failed:
 
@@ -3007,6 +3019,7 @@ static int amdgpu_device_ip_fini(struct amdgpu_device *adev)
 {
 	int i, r;
 
+	amdgpu_trap_fini(adev);
 	amdgpu_cper_fini(adev);
 
 	if (amdgpu_sriov_vf(adev) && adev->virt.ras_init_done)
@@ -4060,9 +4073,6 @@ int amdgpu_device_init(struct amdgpu_device *adev,
 			return r;
 	}
 
-	/* Enable TMZ based on IP_VERSION */
-	amdgpu_gmc_tmz_set(adev);
-
 	if (amdgpu_sriov_vf(adev) &&
 	    amdgpu_ip_version(adev, GC_HWIP, 0) >= IP_VERSION(10, 3, 0))
 		/* VF MMIO access (except mailbox range) from CPU
@@ -4609,6 +4619,12 @@ void amdgpu_device_complete(struct drm_device *dev)
 	}
 }
 
+static bool amdgpu_device_has_vkms_modeset(struct amdgpu_device *adev)
+{
+	return adev->enable_virtual_display &&
+	       adev->mode_info.mode_config_initialized;
+}
+
 /**
  * amdgpu_device_suspend - initiate device suspend
  *
@@ -4650,7 +4666,7 @@ int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
 	amdgpu_ras_suspend(adev);
 
 	/* VKMS modeset state is saved here, never from the reset path */
-	if (adev->enable_virtual_display) {
+	if (amdgpu_device_has_vkms_modeset(adev)) {
 		r = drm_mode_config_helper_suspend(dev);
 		if (r)
 			goto unwind_smartshift;
@@ -4707,7 +4723,7 @@ unwind_ip_phase1:
 	}
 
 unwind_vkms:
-	if (adev->enable_virtual_display)
+	if (amdgpu_device_has_vkms_modeset(adev))
 		drm_mode_config_helper_resume(dev);
 
 unwind_smartshift:
@@ -4809,7 +4825,7 @@ int amdgpu_device_resume(struct drm_device *dev, bool notify_clients)
 		goto exit;
 	}
 
-	if (adev->enable_virtual_display) {
+	if (amdgpu_device_has_vkms_modeset(adev)) {
 		r = drm_mode_config_helper_resume(dev);
 		if (r)
 			goto exit;

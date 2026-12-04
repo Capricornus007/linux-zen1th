@@ -5847,6 +5847,10 @@ static u32 netif_receive_generic_xdp(struct sk_buff **pskb,
 	if (skb_is_redirected(skb))
 		return XDP_PASS;
 
+	/* XDP is Ethernet only, skip skbs without an Ethernet header. */
+	if (skb->data - skb_mac_header(skb) != ETH_HLEN)
+		return XDP_PASS;
+
 	/* XDP packets must have sufficient headroom of XDP_PACKET_HEADROOM
 	 * bytes. This is the guarantee that also native XDP provides,
 	 * thus we need to do it here as well.
@@ -7063,17 +7067,22 @@ void __napi_schedule_irqoff(struct napi_struct *n)
 }
 EXPORT_SYMBOL(__napi_schedule_irqoff);
 
-static __always_inline bool
-__napi_complete_done_finish(struct napi_struct *n, unsigned long timeout,
-			    bool ret, bool allow_pending,
-			    struct napi_completion *completion);
-
-static __always_inline bool
-__napi_complete_done_prepare(struct napi_struct *n, int work_done,
-			     bool allow_pending,
-			     struct napi_completion *completion)
+/* Callers do not own @n, which can be deleted concurrently. */
+static void napi_timer_start(struct napi_struct *n, unsigned long timeout)
 {
-	unsigned long flags, timeout = 0;
+	hrtimer_start(&n->timer, ns_to_ktime(timeout),
+		      HRTIMER_MODE_REL_PINNED);
+	/* Pairs with test_and_clear_bit(NAPI_STATE_LISTED)
+	 * in __netif_napi_del_locked().
+	 */
+	smp_mb();
+	if (unlikely(!test_bit(NAPI_STATE_LISTED, &n->state)))
+		hrtimer_cancel(&n->timer);
+}
+
+bool napi_complete_done(struct napi_struct *n, int work_done)
+{
+	unsigned long flags, val, new, timeout = 0;
 	bool ret = true;
 
 	/*
@@ -7113,24 +7122,9 @@ __napi_complete_done_prepare(struct napi_struct *n, int work_done,
 	}
 	WRITE_ONCE(n->list_owner, -1);
 
-	return __napi_complete_done_finish(n, timeout, ret, allow_pending,
-					   completion);
-}
-
-static __always_inline bool
-__napi_complete_done_finish(struct napi_struct *n, unsigned long timeout,
-			    bool ret, bool allow_pending,
-			    struct napi_completion *completion)
-{
-	unsigned long val = READ_ONCE(n->state), new;
-
+	val = READ_ONCE(n->state);
 	do {
 		WARN_ON_ONCE(!(val & NAPIF_STATE_SCHED));
-
-		if (allow_pending && (!ret || (val & NAPIF_STATE_MISSED))) {
-			completion->timeout = timeout;
-			return false;
-		}
 
 		new = val & ~(NAPIF_STATE_MISSED | NAPIF_STATE_SCHED |
 			      NAPIF_STATE_SCHED_THREADED |
@@ -7150,51 +7144,10 @@ __napi_complete_done_finish(struct napi_struct *n, unsigned long timeout,
 	}
 
 	if (timeout)
-		hrtimer_start(&n->timer, ns_to_ktime(timeout),
-			      HRTIMER_MODE_REL_PINNED);
+		napi_timer_start(n, timeout);
 	return ret;
 }
-
-bool napi_complete_done(struct napi_struct *n, int work_done)
-{
-	return __napi_complete_done_prepare(n, work_done, false, NULL);
-}
 EXPORT_SYMBOL(napi_complete_done);
-
-/**
- * napi_complete_done_prepare - prepare NAPI completion
- * @n: NAPI context
- * @work_done: number of packets processed
- * @completion: opaque completion token
- *
- * Return: true if NAPI is complete and interrupts may remain enabled;
- * false if ownership is retained. On false, mask interrupts and call
- * napi_complete_done_finish().
- */
-bool napi_complete_done_prepare(struct napi_struct *n, int work_done,
-				struct napi_completion *completion)
-{
-	return __napi_complete_done_prepare(n, work_done, true, completion);
-}
-EXPORT_SYMBOL_GPL(napi_complete_done_prepare);
-
-/**
- * napi_complete_done_finish - finish NAPI completion after masking interrupts
- * @n: NAPI context
- * @completion: token passed to napi_complete_done_prepare()
- *
- * The caller must provide any device-specific interrupt ordering.
- */
-void napi_complete_done_finish(struct napi_struct *n,
-			       struct napi_completion *completion)
-{
-	if (unlikely(n->state & (NAPIF_STATE_NPSVC |
-				 NAPIF_STATE_IN_BUSY_POLL)))
-		return;
-
-	__napi_complete_done_finish(n, completion->timeout, false, false, NULL);
-}
-EXPORT_SYMBOL_GPL(napi_complete_done_finish);
 
 static void __skb_defer_free_flush(struct skb_defer_node *sdn, int budget)
 {
@@ -7278,8 +7231,7 @@ static void busy_poll_stop(struct napi_struct *napi, void *have_poll_lock,
 		gro_flush_normal(&napi->gro, HZ >= 1000);
 
 		clear_bit(NAPI_STATE_SCHED, &napi->state);
-		hrtimer_start(&napi->timer, ns_to_ktime(timeout),
-			      HRTIMER_MODE_REL_PINNED);
+		napi_timer_start(napi, timeout);
 	} else {
 		/* Use driver poll to re-enable device interrupts. */
 		rc = napi->poll(napi, budget);
@@ -7416,8 +7368,7 @@ void napi_suspend_irqs(unsigned int napi_id)
 		unsigned long timeout = napi_get_irq_suspend_timeout(napi);
 
 		if (timeout)
-			hrtimer_start(&napi->timer, ns_to_ktime(timeout),
-				      HRTIMER_MODE_REL_PINNED);
+			napi_timer_start(napi, timeout);
 	}
 	rcu_read_unlock();
 }
@@ -8069,6 +8020,11 @@ void __netif_napi_del_locked(struct napi_struct *napi)
 
 	if (!test_and_clear_bit(NAPI_STATE_LISTED, &napi->state))
 		return;
+
+	/* Full barrier implied by test_and_clear_bit()
+	 * pairs with napi_timer_start().
+	 */
+	hrtimer_cancel(&napi->timer);
 
 	/* Make sure NAPI is disabled (or was never enabled). */
 	WARN_ON(!test_bit(NAPI_STATE_SCHED, &napi->state));
@@ -10934,6 +10890,12 @@ static int dev_xdp_attach(struct net_device *dev, struct netlink_ext_ack *extack
 		if ((flags & XDP_FLAGS_UPDATE_IF_NOEXIST) && cur_prog) {
 			NL_SET_ERR_MSG(extack, "XDP program already attached");
 			return -EBUSY;
+		}
+		/* lo is ARPHRD_LOOPBACK but uses Ethernet framing. */
+		if (mode == XDP_MODE_SKB && dev->type != ARPHRD_ETHER &&
+		    dev->type != ARPHRD_LOOPBACK) {
+			NL_SET_ERR_MSG(extack, "Generic XDP only supports Ethernet devices");
+			return -EOPNOTSUPP;
 		}
 	}
 

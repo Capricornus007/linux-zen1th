@@ -680,12 +680,16 @@ static umode_t aer_stats_attrs_are_visible(struct kobject *kobj,
 	if (!pdev->aer_info)
 		return 0;
 
-	if ((a == &dev_attr_aer_rootport_total_err_cor.attr ||
-	     a == &dev_attr_aer_rootport_total_err_fatal.attr ||
-	     a == &dev_attr_aer_rootport_total_err_nonfatal.attr) &&
-	    ((pci_pcie_type(pdev) != PCI_EXP_TYPE_ROOT_PORT) &&
-	     (pci_pcie_type(pdev) != PCI_EXP_TYPE_RC_EC)))
-		return 0;
+	if (a == &dev_attr_aer_rootport_total_err_cor.attr ||
+	    a == &dev_attr_aer_rootport_total_err_fatal.attr ||
+	    a == &dev_attr_aer_rootport_total_err_nonfatal.attr) {
+		if ((pci_pcie_type(pdev) != PCI_EXP_TYPE_ROOT_PORT) &&
+		    (pci_pcie_type(pdev) != PCI_EXP_TYPE_RC_EC))
+			return 0;
+
+		if (!pdev->aer_cap)
+			return 0;
+	}
 
 	return a->mode;
 }
@@ -1545,7 +1549,7 @@ int aer_get_device_error_info(struct aer_err_info *info, int i)
 
 	/* The device might not support AER */
 	if (!aer) {
-		if (info->severity != AER_CORRECTABLE) {
+		if (info->severity == AER_NONFATAL) {
 			pcie_capability_read_word(dev, PCI_EXP_DEVSTA, &devsta);
 			if (devsta & PCI_EXP_DEVSTA_URD &&
 			    !PCI_POSSIBLE_ERROR(devsta))
