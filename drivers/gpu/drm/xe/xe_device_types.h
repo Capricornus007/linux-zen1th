@@ -175,6 +175,8 @@ struct xe_device {
 		u8 has_driver_cper:1;
 		/** @info.has_drm_ras: Device supports drm_ras (Reliability, Availability, Serviceability) */
 		u8 has_drm_ras:1;
+		/** @info.has_fan: Device supports fan */
+		u8 has_fan:1;
 		/** @info.has_fan_control: Device supports fan control */
 		u8 has_fan_control:1;
 		/** @info.has_fixed_vram_channels: Device has fixed VRAM temperature channels */

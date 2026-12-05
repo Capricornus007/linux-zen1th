@@ -468,6 +468,8 @@ go_write:
 	if (cp_reason) {
 		/* all the dirty node pages should be flushed for POR */
 		ret = f2fs_sync_fs(inode->i_sb, 1);
+		if (ret)
+			goto out;
 
 		/*
 		 * We've secured consistency through sync_fs. Following pino
@@ -496,6 +498,14 @@ sync_nodes:
 		f2fs_write_inode(inode, NULL);
 		goto sync_nodes;
 	}
+
+	/*
+	 * The warm node log can be moved after need_do_checkpoint() above.
+	 * Then the node blocks written here are out of the chain, so write
+	 * a checkpoint.
+	 */
+	if (unlikely(is_sbi_flag_set(sbi, SBI_NEED_CP)))
+		goto go_write;
 
 	/*
 	 * If it's atomic_write, it's just fine to keep write ordering. So
@@ -2756,19 +2766,21 @@ int f2fs_do_shutdown(struct f2fs_sb_info *sbi, unsigned int flag,
 	switch (flag) {
 	case F2FS_GOING_DOWN_FULLSYNC:
 		ret = bdev_freeze(sb->s_bdev);
-		if (ret)
-			goto out;
+		if (ret) {
+			if (ret != -EIO || !f2fs_cp_error(sbi))
+				goto out;
+			/* fs has stopped already, shutdown it anyway */
+			f2fs_stop_checkpoint(sbi, false, STOP_CP_REASON_SHUTDOWN);
+			break;
+		}
 		f2fs_stop_checkpoint(sbi, false, STOP_CP_REASON_SHUTDOWN);
 		bdev_thaw(sb->s_bdev);
 		break;
 	case F2FS_GOING_DOWN_METASYNC:
 		/* do checkpoint only */
 		ret = f2fs_sync_fs(sb, 1);
-		if (ret) {
-			if (ret == -EIO)
-				ret = 0;
+		if (ret && (ret != -EIO || !f2fs_cp_error(sbi)))
 			goto out;
-		}
 		f2fs_stop_checkpoint(sbi, false, STOP_CP_REASON_SHUTDOWN);
 		break;
 	case F2FS_GOING_DOWN_NOSYNC:
@@ -2784,8 +2796,6 @@ int f2fs_do_shutdown(struct f2fs_sb_info *sbi, unsigned int flag,
 		set_sbi_flag(sbi, SBI_IS_DIRTY);
 		/* do checkpoint only */
 		ret = f2fs_sync_fs(sb, 1);
-		if (ret == -EIO)
-			ret = 0;
 		goto out;
 	default:
 		ret = -EINVAL;
@@ -2813,6 +2823,13 @@ int f2fs_do_shutdown(struct f2fs_sb_info *sbi, unsigned int flag,
 
 	f2fs_update_time(sbi, REQ_TIME);
 out:
+	/*
+	 * If filesystem has already stopped, e.g. it was shutdown before,
+	 * bdev_freeze() or f2fs_sync_fs() will fail w/ -EIO, let's return
+	 * 0 for such case, as other filesystems did.
+	 */
+	if (ret == -EIO && f2fs_cp_error(sbi))
+		ret = 0;
 
 	trace_f2fs_shutdown(sbi, flag, ret);
 
@@ -4160,7 +4177,12 @@ static int f2fs_ioc_reserve_dev_alias(struct file *filp)
 	inode_unlock(inode);
 	mnt_drop_write_file(filp);
 
-	return f2fs_write_checkpoint(sbi, &cpc);
+	/* Hold gc_lock for the checkpoint, as the other callers do. */
+	f2fs_down_write_trace(&sbi->gc_lock, &glc);
+	err = f2fs_write_checkpoint(sbi, &cpc);
+	f2fs_up_write_trace(&sbi->gc_lock, &glc);
+
+	return err;
 
 out_gc_unlock:
 	spin_lock(&sbi->stat_lock);
@@ -4250,7 +4272,12 @@ static int f2fs_ioc_release_dev_alias(struct file *filp)
 	inode_unlock(inode);
 	mnt_drop_write_file(filp);
 
-	return f2fs_write_checkpoint(sbi, &cpc);
+	/* Hold gc_lock for the checkpoint, as the other callers do. */
+	f2fs_down_write_trace(&sbi->gc_lock, &glc);
+	err = f2fs_write_checkpoint(sbi, &cpc);
+	f2fs_up_write_trace(&sbi->gc_lock, &glc);
+
+	return err;
 
 out_inode_unlock:
 	inode_unlock(inode);
@@ -4940,6 +4967,13 @@ static int f2fs_sec_trim_file(struct file *filp, unsigned long arg)
 				f2fs_put_dnode(&dn);
 				goto out;
 			}
+
+			/*
+			 * wait for GC's writeback and truncate the meta cache
+			 * entry of the block, otherwise GC may migrate stale
+			 * data in meta cache after the block was erased.
+			 */
+			f2fs_wait_on_block_writeback_range(inode, blkaddr, 1);
 
 			cur_bdev = f2fs_target_device(sbi, blkaddr, NULL);
 			if (f2fs_is_multi_device(sbi)) {

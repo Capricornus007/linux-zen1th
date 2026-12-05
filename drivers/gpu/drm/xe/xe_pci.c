@@ -373,7 +373,7 @@ static const struct xe_device_desc dg2_desc = {
 
 	DG2_FEATURES,
 	.has_display = true,
-	.has_fan_control = true,
+	.has_fan = true,
 	.has_mbx_power_limits = false,
 };
 
@@ -430,6 +430,7 @@ static const struct xe_device_desc bmg_desc = {
 	PLATFORM(BATTLEMAGE),
 	.dma_mask_size = 46,
 	.has_display = true,
+	.has_fan = true,
 	.has_fan_control = true,
 	.has_fixed_vram_channels = true,
 	.has_flat_ccs = 1,
@@ -524,7 +525,6 @@ static const struct xe_device_desc nvlp_desc = {
 	.has_sriov = true,
 	.max_gt_per_tile = 2,
 	MULTI_LRC_MASK,
-	.require_force_probe = true,
 	.va_bits = 48,
 	.vm_max_level = 4,
 };
@@ -825,6 +825,7 @@ static int xe_info_init_early(struct xe_device *xe,
 	xe->info.has_device_uid = desc->has_device_uid;
 	xe->info.has_driver_cper = desc->has_driver_cper;
 	xe->info.has_drm_ras = desc->has_drm_ras;
+	xe->info.has_fan = desc->has_fan;
 	xe->info.has_fan_control = desc->has_fan_control;
 	xe->info.has_fixed_vram_channels = desc->has_fixed_vram_channels;
 	/* runtime fusing may force flat_ccs to disabled later */
@@ -931,7 +932,7 @@ static struct xe_gt *alloc_primary_gt(struct xe_tile *tile,
 	gt->info.multi_queue_engine_class_mask = graphics_desc->multi_queue_engine_class_mask;
 	if (!xe_configfs_get_enable_multi_queue(to_pci_dev(xe->drm.dev))) {
 		xe_gt_info(gt, "Multi-queue disabled via configfs\n");
-		gt->info.multi_queue_engine_class_mask = 0;
+		xe_gt_disable_multi_queue(gt);
 	}
 	gt->info.engine_mask = graphics_desc->hw_engine_mask;
 	gt->info.num_geometry_xecore_fuse_regs = graphics_desc->num_geometry_xecore_fuse_regs;

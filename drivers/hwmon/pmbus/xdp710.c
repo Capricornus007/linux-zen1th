@@ -102,6 +102,7 @@ static const struct of_device_id xdp710_of_match[] = {
 	{ .compatible = "infineon,xdp710" },
 	{}
 };
+MODULE_DEVICE_TABLE(of, xdp710_of_match);
 
 static const struct i2c_device_id xdp710_id[] = {
 	{ .name = "xdp710" },

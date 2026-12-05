@@ -318,7 +318,9 @@ finalize_page:
 	/* Forward to the first tag in the sub-block. */
 	cb += 2;
 do_next_tag:
-	if (cb == cb_sb_end) {
+	if (cb == cb_sb_end || dp_addr == dp_sb_end) {
+		/* Output full: skip the sub-block's remaining input. */
+		cb = cb_sb_end;
 		/* Check if the decompressed sub-block was not full-length. */
 		if (dp_addr < dp_sb_end) {
 			int nr_bytes = do_sb_end - *dest_ofs;
@@ -351,7 +353,9 @@ do_next_tag:
 		u8 *dp_back_addr;
 
 		/* Check if we are done / still in range. */
-		if (cb >= cb_sb_end || dp_addr >= dp_sb_end)
+		if (cb > cb_sb_end || dp_addr > dp_sb_end)
+			goto return_overflow;
+		if (cb == cb_sb_end || dp_addr == dp_sb_end)
 			break;
 
 		/* Determine token type and parse appropriately.*/
@@ -477,6 +481,7 @@ int ntfs_read_compressed_block(struct folio *folio)
 	struct runlist_element *rl;
 	unsigned long flags;
 	u8 *cb, *cb_pos, *cb_end;
+	u32 cb_filled;
 	unsigned long offset, index = folio->index;
 	u32 cb_size = ni->itype.compressed.block_size;
 	u64 cb_size_mask = cb_size - 1UL;
@@ -670,6 +675,11 @@ lock_retry_remap:
 	if (cb_pos + 2 <= cb + cb_size)
 		*(u16 *)cb_pos = 0;
 
+	/* Valid input is only the filled data plus the terminator, if any. */
+	cb_filled = cb_pos - cb;
+	if (cb_pos + 2 <= cb + cb_size)
+		cb_filled += 2;
+
 	/* Reset cb_pos back to the beginning. */
 	cb_pos = cb;
 
@@ -782,7 +792,7 @@ lock_retry_remap:
 		ntfs_debug("Found compressed compression block.");
 		err = ntfs_lznt1_codec_ops.decompress_pages(pages, completed_pages, &cur_page,
 				&cur_ofs, cb_max_page, cb_max_ofs, xpage,
-				&xpage_done, cb_pos, cb_size - (cb_pos - cb),
+				&xpage_done, cb_pos, cb_filled,
 				i_size, initialized_size);
 		/*
 		 * We can sleep from now on, lock already dropped by

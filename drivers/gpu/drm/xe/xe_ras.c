@@ -39,6 +39,7 @@
  * 2 - Global Uncorrectable Error
  * 3 - Informational Error
  */
+#define  LOCAL_UNCORR_ERROR		1
 #define  GLOBAL_UNCORR_ERROR		2
 
 /* Severity of detected errors  */
@@ -330,7 +331,12 @@ static int handle_page_offline(struct xe_device *xe, u64 page_address, bool noti
 
 	addr = ALIGN_DOWN(page_address, PAGE_SIZE);
 
-	ret = xe_ttm_vram_handle_addr_fault(xe, addr);
+	/*
+	 * Pages sourced from firmware's permanent (non-volatile) list are
+	 * already confirmed bad from a prior boot (notify_fw == false); mark
+	 * them HARD so they're never eligible for decay-based reinstatement.
+	 */
+	ret = xe_ttm_vram_handle_addr_fault(xe, addr, !notify_fw);
 
 	/*
 	 * Handle return code from address fault handling function:
@@ -556,16 +562,29 @@ static void ras_send_error_event(struct xe_device *xe, u8 severity, u8 component
 	xe_drm_ras_event(xe, drm_component, drm_severity, value);
 }
 
+static inline bool is_local_sw_error(u8 uncorr_type, u8 fault_code)
+{
+	return uncorr_type == LOCAL_UNCORR_ERROR &&
+	       (fault_code == XE_RAS_CORE_COMPUTE_ADDRESS_RANGE ||
+		fault_code == XE_RAS_CORE_COMPUTE_PAGE_FAULT);
+}
+
 static u8 handle_core_compute_errors(struct xe_device *xe, struct xe_ras_error_array *arr)
 {
 	struct xe_ras_compute_error *error_info = (void *)arr->details;
 	u8 cper_sev = ras_sev_to_cper_sev(arr->counter.common.severity);
-	u8 uncorr_type;
+	u8 uncorr_type, fault_code;
 
 	uncorr_type = FIELD_GET(CORE_COMPUTE_UNCORR_TYPE, error_info->log_header);
+	fault_code = FIELD_GET(XE_RAS_CORE_COMPUTE_FAULT_CODE, arr->counter.product.cause.cause);
 
-	xe_log_comp(xe, cper_sev, CORE_COMPUTE, &arr->counter, sizeof(arr->counter),
-		    "Uncorrectable error detected, type %u\n", uncorr_type);
+	if (is_local_sw_error(uncorr_type, fault_code))
+		xe_log_comp_info(xe, CORE_COMPUTE, &arr->counter, sizeof(arr->counter),
+				 "Uncorrectable software error detected, fault code %u\n",
+				 fault_code);
+	else
+		xe_log_comp(xe, cper_sev, CORE_COMPUTE, &arr->counter, sizeof(arr->counter),
+			    "Uncorrectable error detected, type %u\n", uncorr_type);
 
 	/* Request a reset if error is global */
 	if (uncorr_type == GLOBAL_UNCORR_ERROR)

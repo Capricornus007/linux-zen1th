@@ -740,8 +740,7 @@ static void siw_qp_nextstate_from_term(struct siw_qp *qp,
 		siw_rq_flush(qp);
 		qp->attrs.state = SIW_QP_STATE_ERROR;
 
-		if (tx_wqe(qp)->wr_status != SIW_WR_IDLE)
-			siw_sq_flush(qp);
+		siw_sq_flush(qp);
 		break;
 
 	default:
@@ -774,8 +773,7 @@ static int siw_qp_nextstate_from_close(struct siw_qp *qp,
 		 */
 		qp->attrs.state = SIW_QP_STATE_ERROR;
 
-		if (tx_wqe(qp)->wr_status != SIW_WR_IDLE)
-			siw_sq_flush(qp);
+		siw_sq_flush(qp);
 
 		siw_rq_flush(qp);
 		break;
@@ -1195,10 +1193,11 @@ void siw_sq_flush(struct siw_qp *qp)
 		if (tx_type(wqe) != SIW_OP_READ_RESPONSE &&
 		    ((tx_type(wqe) != SIW_OP_READ &&
 		      tx_type(wqe) != SIW_OP_READ_LOCAL_INV) ||
-		     wqe->wr_status == SIW_WR_QUEUED))
+		     (wqe->wr_status == SIW_WR_QUEUED &&
+		      qp->tx_ctx.orq_fence)))
 			/*
-			 * An in-progress Read Request is already in
-			 * the ORQ
+			 * A Read Request is already in the ORQ unless
+			 * a full ORQ fenced it
 			 */
 			siw_sqe_complete(qp, &wqe->sqe, wqe->bytes,
 					 SIW_WC_WR_FLUSH_ERR);
