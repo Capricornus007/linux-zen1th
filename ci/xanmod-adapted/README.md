@@ -30,6 +30,7 @@ merge-bot 在套 generic xan.diff **之前**先跑 `apply.sh`：
 | kernel/sysctl.c | next 已自帶 sysctl_subsys_table/sysctl_init_bases（xanmod 的衝突區塊捨棄）；只移植 xanmod 意圖：開頭 `extern int unprivileged_userns_clone` + 表內 unprivileged_userns_clone 條目（變數定義由乾淨套用的 kernel/user_namespace.c 提供） |
 | include/linux/tcp.h | 位元欄位衝突：next 的 bytes_acked_syn+BPF_TCP_OPS 區塊與 xanmod 的 fast_ack_mode 都保留（同 u8 群共 7 bits，相容） |
 | include/net/tcp.h | tso_segs 簽名 u32 與 unsigned int 同型，取 next 版（含新註解）；xanmod 新增的 skb_marked_lost ops 鉤子保留（BBRv3 與 tcp_input.c 依賴） |
+| net/ipv4/tcp_minisocks.c | 2026-12-15 next 基座新衝突：xanmod 加的 `tcp_set_ecn_low_from_dst(sk, dst)` 已成 redundant——`include/net/tcp.h` 已定義該 inline 函式、`include/net/tcp_ecn.h` 已在等價路徑呼叫。無移植對象，入 skip 清單 |
 | net/ipv4/bpf_tcp_ca.c | tso_segs 簽名型別之爭（u32 vs unsigned int 同型），取 next；無實質 diff，不入補丁，僅入 skip 清單 |
 | net/ipv4/tcp.c | tcp_connect_reset 兩側各加一行（next: rcv_collapse_credit、xanmod: fast_ack_mode），都保留 |
 | net/ipv4/tcp_input.c | 保留 next 的 rcv_collapse_credit 崩塌閘門結構，其前插入 xanmod 的 tcp_collapse_max_bytes 前置檢查（goto do_not_collapse，標籤 next 仍有）；tcp_collapse 呼叫採 next 的 6 參簽名（next 已移除 end 參數）。其餘 xanmod hunk（tcp_ca_wants_ce_events、skb_marked_lost、tcp_stamp32_us_delta、tx.in_flight）3way 乾淨併入 |
