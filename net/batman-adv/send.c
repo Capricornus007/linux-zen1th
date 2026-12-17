@@ -54,8 +54,8 @@ static void batadv_send_outstanding_bcast_packet(struct work_struct *work);
  *
  * Regardless of the return value, the skb is consumed.
  *
- * Return: A negative errno code is returned on a failure. A success does not
- * guarantee the frame will be transmitted as it may be dropped due
+ * Return: NET_XMIT_DROP or a negative errno code on a failure. A success does
+ * not guarantee the frame will be transmitted as it may be dropped due
  * to congestion or traffic shaping.
  */
 int batadv_send_skb_packet(struct sk_buff *skb,
@@ -92,6 +92,7 @@ int batadv_send_skb_packet(struct sk_buff *skb,
 	skb->protocol = htons(ETH_P_BATMAN);
 
 	skb->dev = hard_iface->net_dev;
+	skb_clear_tstamp(skb);
 
 	/* dev_queue_xmit() returns a negative result on error.	 However on
 	 * congestion and traffic shaping, it drops and returns NET_XMIT_DROP
@@ -111,8 +112,8 @@ send_skb_err:
  *
  * The skb is always consumed by this function.
  *
- * Return: A negative errno code is returned on a failure. A success does not
- * guarantee the frame will be transmitted as it may be dropped due
+ * Return: NET_XMIT_DROP or a negative errno code on a failure. A success does
+ * not guarantee the frame will be transmitted as it may be dropped due
  * to congestion or traffic shaping.
  */
 int batadv_send_broadcast_skb(struct sk_buff *skb,
@@ -130,8 +131,8 @@ int batadv_send_broadcast_skb(struct sk_buff *skb,
  *
  * The skb is always consumed by this function.
  *
- * Return: A negative errno code is returned on a failure. A success does not
- * guarantee the frame will be transmitted as it may be dropped due
+ * Return: NET_XMIT_DROP or a negative errno code on a failure. A success does
+ * not guarantee the frame will be transmitted as it may be dropped due
  * to congestion or traffic shaping.
  */
 int batadv_send_unicast_skb(struct sk_buff *skb,

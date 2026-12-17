@@ -1676,6 +1676,10 @@ S: 1668 California St.
 S: Mountain View, California 94041
 S: USA
 
+N: Tejun Heo
+E: tj@kernel.org
+D: Per-CPU memory allocator
+
 N: Benjamin Herrenschmidt
 E: benh@kernel.crashing.org
 D: Various parts of PPC/PPC64 & PowerMac
@@ -2390,6 +2394,7 @@ E: cl@gentwo.org
 D: Digiboard PC/Xe and PC/Xi, Digiboard EPCA
 D: NUMA support, Slab allocators, Page migration
 D: Scalability, Time subsystem
+D: Per-CPU memory allocator
 
 N: Anders Larsen
 E: al@alarsen.net
@@ -3701,6 +3706,14 @@ E: dsaxena@plexity.net
 D: I2O kernel layer (config, block, core, pci, net). I2O disk support for LILO
 D: XScale (IOP, IXP) porting and other random ARM bits
 S: Portland, OR
+
+N: Stefan Schaeckeler
+E: sschaeck@cisco.com
+E: schaecsn@gmx.net
+D: Author and initial maintainer of the Aspeed AST2500 EDAC driver
+S: 2253 Anna Dr.
+S: Santa Clara, CA 95050
+S: USA
 
 N: Eric Schenk
 E: Eric.Schenk@dna.lth.se

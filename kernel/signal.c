@@ -184,7 +184,7 @@ void calculate_sigpending(void)
 
 int next_signal(struct sigpending *pending, sigset_t *mask)
 {
-	unsigned long i, *s, *m, x;
+	unsigned long *s, *m, x;
 	int sig = 0;
 
 	s = pending->signal.sig;
@@ -194,7 +194,7 @@ int next_signal(struct sigpending *pending, sigset_t *mask)
 	 * Handle the first word specially: it contains the
 	 * synchronous signals that need to be dequeued first.
 	 */
-	x = *s &~ *m;
+	x = *s & ~*m;
 	if (x) {
 		if (x & SYNCHRONOUS_MASK)
 			x &= SYNCHRONOUS_MASK;
@@ -202,26 +202,11 @@ int next_signal(struct sigpending *pending, sigset_t *mask)
 		return sig;
 	}
 
-	switch (_NSIG_WORDS) {
-	default:
-		for (i = 1; i < _NSIG_WORDS; ++i) {
-			x = *++s &~ *++m;
-			if (!x)
-				continue;
-			sig = ffz(~x) + i*_NSIG_BPW + 1;
-			break;
-		}
-		break;
-
-	case 2:
-		x = s[1] &~ m[1];
+	for (unsigned long i = 1; i < _NSIG_WORDS; i++) {
+		x = s[i] & ~m[i];
 		if (!x)
-			break;
-		sig = ffz(~x) + _NSIG_BPW + 1;
-		break;
-
-	case 1:
-		/* Nothing to do */
+			continue;
+		sig = ffz(~x) + i * _NSIG_BPW + 1;
 		break;
 	}
 
@@ -989,8 +974,7 @@ static void complete_signal(int sig, struct task_struct *p, enum pid_type type)
 		 */
 		t = signal->curr_target;
 		while (!wants_signal(sig, t)) {
-			t = list_next_entry_circular(t, &signal->thread_head,
-							thread_node);
+			t = next_thread(t);
 			if (t == signal->curr_target)
 				/*
 				 * No thread needs to be woken.
@@ -4039,6 +4023,33 @@ static bool si_code_reserved_to_kernel(int si_code)
 SYSCALL_DEFINE2(kill, pid_t, pid, int, sig)
 {
 	return kill_something_info(sig, SEND_SIG_NOINFO, pid);
+}
+
+/**
+ * may_kill_task - check whether current may send SIGKILL to a process
+ * @p: a task of that process
+ *
+ * This makes the checks that pidfd_send_signal() makes for a SIGKILL to the
+ * process, and sends nothing. It is for a caller that acts on a process in a
+ * way that is left to those who may kill it.
+ *
+ * Return: 0 if current may send the signal, else the error that
+ * pidfd_send_signal() returns.
+ */
+int may_kill_task(struct task_struct *p)
+{
+	struct pid *pid;
+
+	guard(rcu)();
+
+	pid = task_tgid(p);
+	if (!pid)
+		return -ESRCH;
+
+	if (!pid_in_current_pidns(pid))
+		return -EINVAL;
+
+	return check_kill_permission(SIGKILL, SEND_SIG_NOINFO, p);
 }
 
 static int copy_siginfo_from_user_any(kernel_siginfo_t *kinfo,

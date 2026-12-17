@@ -1015,8 +1015,9 @@ struct task_struct *scx_task_iter_next_locked(struct scx_task_iter *iter)
 		 * cgroup_task_dead() removes the dead tasks from cset->tasks
 		 * after sched_ext_dead() and cgroup iteration may see tasks
 		 * which already finished sched_ext_dead(). %SCX_TASK_DEAD is
-		 * set by sched_ext_dead() under @p's rq lock. Test it to
-		 * avoid visiting tasks which are already dead from SCX POV.
+		 * set by sched_ext_dead() under @p's rq lock, or under
+		 * scx_tasks_lock while disabled. Test it to avoid visiting
+		 * tasks which are already dead from SCX POV.
 		 */
 		if (scx_get_task_state(p) == SCX_TASK_DEAD) {
 			__scx_task_iter_rq_unlock(iter);
@@ -4814,12 +4815,9 @@ void __scx_disable_and_exit_task(struct scx_sched *sch, struct task_struct *p)
 		args.cancelled = true;
 		break;
 	case SCX_TASK_READY:
-		scx_reset_task_fields(task_rq(p), p);
 		break;
 	case SCX_TASK_ENABLED:
 		scx_disable_task(sch, p);
-		/* after ops.disable() has seen the final values */
-		scx_reset_task_fields(task_rq(p), p);
 		break;
 	default:
 		WARN_ON_ONCE(true);
@@ -4828,6 +4826,12 @@ void __scx_disable_and_exit_task(struct scx_sched *sch, struct task_struct *p)
 
 	if (SCX_HAS_OP(sch, exit_task))
 		SCX_CALL_OP_TASK(sch, exit_task, task_rq(p), p, &args);
+
+	/*
+	 * After ops.disable() and ops.exit_task() have seen the final values.
+	 * ops.exit_task() can still write them while @p is on @sch.
+	 */
+	scx_reset_task_fields(task_rq(p), p);
 }
 
 /*
@@ -4950,21 +4954,23 @@ int scx_fork(struct task_struct *p, struct kernel_clone_args *kargs)
 void scx_post_fork(struct task_struct *p)
 {
 	if (scx_init_task_enabled) {
-		scx_set_task_state(p, SCX_TASK_READY);
+		struct rq_flags rf;
+		struct rq *rq;
 
 		/*
-		 * Enable the task immediately if it's running on sched_ext.
-		 * Otherwise, it'll be enabled in switching_to_scx() if and
-		 * when it's ever configured to run with a SCHED_EXT policy.
+		 * Enable @p now if it is on the ext class. Otherwise,
+		 * switching_to_scx() enables it if it ever switches over.
+		 *
+		 * Only we move @p from %INIT to %READY. Until then, a class
+		 * switch or a re-home leaves enabling @p to us. Set %READY and
+		 * test the class under the rq lock they hold, so that neither
+		 * can run between the two and enable @p twice or not at all.
 		 */
-		if (p->sched_class == &ext_sched_class) {
-			struct rq_flags rf;
-			struct rq *rq;
-
-			rq = task_rq_lock(p, &rf);
+		rq = task_rq_lock(p, &rf);
+		scx_set_task_state(p, SCX_TASK_READY);
+		if (p->sched_class == &ext_sched_class)
 			scx_enable_task(scx_task_sched(p), p);
-			task_rq_unlock(rq, p, &rf);
-		}
+		task_rq_unlock(rq, p, &rf);
 	}
 
 	scoped_guard(raw_spinlock_irq, &scx_tasks_lock) {
@@ -5034,6 +5040,16 @@ void sched_ext_dead(struct task_struct *p)
 			rhashtable_remove_fast(&scx_tid_hash,
 					       &p->scx.tid_hash_node,
 					       scx_tid_hash_params);
+
+		/*
+		 * If disabled, @p is %NONE with no sched and, being off
+		 * scx_tasks, can't be picked up by a racing root enable. Skip
+		 * the rq lock.
+		 */
+		if (scx_enable_state() == SCX_DISABLED) {
+			scx_set_task_state(p, SCX_TASK_DEAD);
+			return;
+		}
 	}
 
 	/*
@@ -5041,23 +5057,16 @@ void sched_ext_dead(struct task_struct *p)
 	 * ENABLED transitions can't race us. Disable ops for @p.
 	 *
 	 * %SCX_TASK_DEAD synchronizes against cgroup task iteration - see
-	 * scx_task_iter_next_locked(). NONE tasks need no marking: cgroup
-	 * iteration is only used from sub-sched paths, which require root
-	 * enabled. Root enable transitions every live task to at least READY.
+	 * scx_task_iter_next_locked().
 	 *
 	 * %INIT_BEGIN means ops.init_task() is running for @p. Don't call
 	 * into ops; transition to %DEAD so the post-init recheck unwinds
 	 * via scx_sub_init_cancel_task().
 	 */
-	if (scx_get_task_state(p) != SCX_TASK_NONE) {
-		struct rq_flags rf;
-		struct rq *rq;
-
-		rq = task_rq_lock(p, &rf);
+	scoped_guard(task_rq_lock, p) {
 		if (scx_get_task_state(p) != SCX_TASK_INIT_BEGIN)
 			scx_disable_and_exit_task(scx_task_sched(p), p);
 		scx_set_task_state(p, SCX_TASK_DEAD);
-		task_rq_unlock(rq, p, &rf);
 	}
 }
 
@@ -5098,7 +5107,15 @@ static void switching_to_scx(struct rq *rq, struct task_struct *p)
 	if (task_dead_and_done(p))
 		return;
 
-	scx_enable_task(sch, p);
+	/*
+	 * A task being forked is %INIT until scx_post_fork(), which enables it
+	 * if it is on the ext class by then. Enabling it here as well would
+	 * call ops.enable() twice. Root enable and re-homing take other tasks
+	 * through %INIT without dropping the rq lock, so no other task can be
+	 * %INIT here.
+	 */
+	if (scx_get_task_state(p) != SCX_TASK_INIT)
+		scx_enable_task(sch, p);
 
 	/*
 	 * set_cpus_allowed_scx() is not called while @p is associated with a
@@ -5111,6 +5128,8 @@ static void switching_to_scx(struct rq *rq, struct task_struct *p)
 
 static void switched_from_scx(struct rq *rq, struct task_struct *p)
 {
+	u32 state;
+
 	/*
 	 * A class change of the running task: sched_change_begin() put @p with
 	 * no successor, which leaves rq->scx.sched set.
@@ -5128,10 +5147,16 @@ static void switched_from_scx(struct rq *rq, struct task_struct *p)
 	 * scx_disable_task() would WARN on the non-%ENABLED state and trigger a
 	 * NONE -> READY validation failure.
 	 *
-	 * Either way, reset @p after ops.disable() has seen the final values. A
-	 * %NONE @p can still be a rescuee under the parent.
+	 * %INIT means @p is being forked and hasn't been enabled.
+	 * scx_disable_task() would WARN and call ops.disable() without a
+	 * matching ops.enable(). scx_post_fork() will find @p off the ext class
+	 * and leave it %READY.
+	 *
+	 * In all cases, reset @p after ops.disable() has seen the final values.
+	 * A %NONE @p can still be a rescuee under the parent.
 	 */
-	if (scx_get_task_state(p) != SCX_TASK_NONE)
+	state = scx_get_task_state(p);
+	if (state != SCX_TASK_NONE && state != SCX_TASK_INIT)
 		scx_disable_task(scx_task_sched(p), p);
 	scx_reset_task_fields(rq, p);
 }
@@ -9083,6 +9108,10 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 	 * back to the RT class. The matching ext_server attach already
 	 * happened earlier; this only releases bandwidth and cannot fail.
 	 *
+	 * Also flush pending cfs_rq->removed entries on empty cfs_rqs
+	 * and propagate them to rq->cfs.avg in one pass before
+	 * periodic fair updates stop.
+	 *
 	 * In partial mode keep fair_server attached.
 	 */
 	if (scx_switched_all()) {
@@ -9092,6 +9121,7 @@ static void scx_root_enable_workfn(struct kthread_work *work)
 			guard(rq_lock_irqsave)(rq);
 			update_rq_clock(rq);
 			dl_server_detach_bw(&rq->fair_server);
+			__sched_balance_update_blocked_averages(rq);
 		}
 	}
 

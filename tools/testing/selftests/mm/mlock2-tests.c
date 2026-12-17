@@ -286,12 +286,56 @@ static void test_munlock_zero_length(void)
 	munmap(map, 2 * page_size);
 }
 
+/* A 32-bit request may not wrap in a 64-bit kernel. */
+static bool overflow_rejected(int ret)
+{
+	return ret == -1 &&
+		(sizeof(unsigned long) == 4 || errno == EINVAL);
+}
+
+/*
+ * Return true for a 32-bit program on a 64-bit kernel.
+ * /sys/kernel/address_bits is the size of a kernel pointer in bits.
+ */
+static bool is_compat_task(void)
+{
+	unsigned int bits = 0;
+	FILE *file;
+
+	file = fopen("/sys/kernel/address_bits", "r");
+	if (file) {
+		if (fscanf(file, "%u", &bits) != 1)
+			bits = 0;
+		fclose(file);
+	}
+
+	return bits > 8 * sizeof(long);
+}
+
+/*
+ * A 32-bit program cannot pass a 64-bit kernel a range which wraps.
+ * In that case report the test's results as skipped and return true.
+ */
+static bool skip_overflow_test(const char *test, int nr_results)
+{
+	if (!is_compat_task())
+		return false;
+
+	while (nr_results--)
+		ksft_test_result_skip("%s: 32-bit program on a 64-bit kernel\n", test);
+
+	return true;
+}
+
 static void test_mlock_length_wrap(void)
 {
 	unsigned long page_size = getpagesize();
 	unsigned long vmlck_before, vmlck_after;
 	char *map;
 	int ret;
+
+	if (skip_overflow_test(__func__, 4))
+		return;
 
 	map = mmap(NULL, 2 * page_size, PROT_READ | PROT_WRITE,
 		   MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
@@ -301,7 +345,7 @@ static void test_mlock_length_wrap(void)
 	vmlck_before = get_vmlck();
 	errno = 0;
 	ret = mlock(map, ULONG_MAX);
-	ksft_test_result(ret == -1 && errno == EINVAL,
+	ksft_test_result(overflow_rejected(ret),
 			 "%s: mlock() with a wrapping length is rejected\n",
 			 __func__);
 
@@ -313,7 +357,7 @@ static void test_mlock_length_wrap(void)
 	vmlck_before = get_vmlck();
 	errno = 0;
 	ret = mlock(map + 5, ULONG_MAX);
-	ksft_test_result(ret == -1 && errno == EINVAL,
+	ksft_test_result(overflow_rejected(ret),
 			 "%s: unaligned mlock() with a wrapping length is rejected\n",
 			 __func__);
 
@@ -333,6 +377,9 @@ static void test_mlock_addr_overflow(void)
 	char *map;
 	int ret;
 
+	if (skip_overflow_test(__func__, 2))
+		return;
+
 	map = mmap(NULL, 2 * page_size, PROT_READ | PROT_WRITE,
 		   MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
 	if (map == MAP_FAILED)
@@ -345,7 +392,7 @@ static void test_mlock_addr_overflow(void)
 	vmlck_before = get_vmlck();
 	errno = 0;
 	ret = mlock(map, len);
-	ksft_test_result(ret == -1 && errno == EINVAL,
+	ksft_test_result(overflow_rejected(ret),
 			 "%s: mlock() with an overflowing addr + len is rejected\n",
 			 __func__);
 
@@ -363,24 +410,27 @@ static void test_munlock_range_overflow(void)
 	size_t len;
 	char *map;
 
+	if (skip_overflow_test(__func__, 3))
+		return;
+
 	map = mmap(NULL, 2 * page_size, PROT_READ | PROT_WRITE,
 		   MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
 	if (map == MAP_FAILED)
 		ksft_exit_fail_msg("mmap error: %s\n", strerror(errno));
 
 	errno = 0;
-	ksft_test_result(munlock(map, ULONG_MAX) == -1 && errno == EINVAL,
+	ksft_test_result(overflow_rejected(munlock(map, ULONG_MAX)),
 			 "%s: munlock() with a wrapping length is rejected\n",
 			 __func__);
 
 	errno = 0;
-	ksft_test_result(munlock(map + 5, ULONG_MAX) == -1 && errno == EINVAL,
+	ksft_test_result(overflow_rejected(munlock(map + 5, ULONG_MAX)),
 			 "%s: unaligned munlock() with a wrapping length is rejected\n",
 			 __func__);
 
 	len = (size_t)(0UL - (unsigned long)map);
 	errno = 0;
-	ksft_test_result(munlock(map, len) == -1 && errno == EINVAL,
+	ksft_test_result(overflow_rejected(munlock(map, len)),
 			 "%s: munlock() with an overflowing addr + len is rejected\n",
 			 __func__);
 

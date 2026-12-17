@@ -82,6 +82,36 @@ static const struct iio_dev_attr *hid_sensor_fifo_attributes[] = {
 	NULL,
 };
 
+/*
+ * Raw sample reads time out after 5 seconds, and the power on path waits for
+ * twice the poll interval. Limit the poll interval, so that the wait is within
+ * the timeout.
+ */
+#define HID_SENSOR_MAX_POLL_INTERVAL_MS	2000
+
+static s32 hid_sensor_limit_poll_value(struct hid_sensor_common *st)
+{
+	s32 poll_value, value;
+
+	poll_value = hid_sensor_read_poll_value(st);
+	if (poll_value < 0)
+		return 0;
+
+	if (poll_value <= HID_SENSOR_MAX_POLL_INTERVAL_MS)
+		return poll_value;
+
+	if (st->poll.units == HID_USAGE_SENSOR_UNITS_SECOND)
+		value = HID_SENSOR_MAX_POLL_INTERVAL_MS / MSEC_PER_SEC;
+	else
+		value = HID_SENSOR_MAX_POLL_INTERVAL_MS;
+
+	if (!sensor_hub_set_feature(st->hsdev, st->poll.report_id,
+				    st->poll.index, sizeof(value), &value))
+		st->poll_interval = value;
+
+	return HID_SENSOR_MAX_POLL_INTERVAL_MS;
+}
+
 static int _hid_sensor_power_state(struct hid_sensor_common *st, bool state)
 {
 	int state_val;
@@ -103,7 +133,7 @@ static int _hid_sensor_power_state(struct hid_sensor_common *st, bool state)
 			st->report_state.index,
 			HID_USAGE_SENSOR_PROP_REPORTING_STATE_ALL_EVENTS_ENUM);
 
-		poll_value = hid_sensor_read_poll_value(st);
+		poll_value = hid_sensor_limit_poll_value(st);
 	} else {
 		int val;
 
@@ -154,21 +184,17 @@ int hid_sensor_power_state(struct hid_sensor_common *st, bool state)
 {
 
 #ifdef CONFIG_PM
-	int ret;
-
 	if (atomic_add_unless(&st->runtime_pm_enable, 1, 1))
 		pm_runtime_enable(&st->pdev->dev);
 
 	if (state) {
 		atomic_inc(&st->user_requested_state);
-		ret = pm_runtime_resume_and_get(&st->pdev->dev);
-	} else {
-		atomic_dec(&st->user_requested_state);
-		pm_runtime_use_autosuspend(&st->pdev->dev);
-		ret = pm_runtime_put_autosuspend(&st->pdev->dev);
+		return pm_runtime_resume_and_get(&st->pdev->dev);
 	}
-	if (ret < 0)
-		return ret;
+
+	atomic_dec(&st->user_requested_state);
+	pm_runtime_use_autosuspend(&st->pdev->dev);
+	pm_runtime_put_autosuspend(&st->pdev->dev);
 
 	return 0;
 #else
@@ -278,11 +304,12 @@ int hid_sensor_setup_trigger(struct iio_dev *indio_dev, const char *name,
 		goto error_free_trig;
 	}
 	attrb->trigger = trig;
-	indio_dev->trig = iio_trigger_get(trig);
 
 	ret = pm_runtime_set_active(&indio_dev->dev);
 	if (ret)
 		goto error_unreg_trigger;
+
+	indio_dev->default_trigger = trig;
 
 	iio_device_set_drvdata(indio_dev, attrb);
 

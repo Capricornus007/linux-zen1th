@@ -6,6 +6,8 @@
 #include <linux/kallsyms.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/panic.h>
+#include <linux/preempt.h>
 #include <linux/page_ext.h>
 #include <linux/pgalloc_tag.h>
 #include <linux/proc_fs.h>
@@ -13,6 +15,7 @@
 #include <linux/seq_buf.h>
 #include <linux/seq_file.h>
 #include <linux/string_choices.h>
+#include <linux/string_helpers.h>
 #include <linux/vmalloc.h>
 #include <linux/kmemleak.h>
 #include <uapi/linux/alloc_tag.h>
@@ -591,20 +594,43 @@ void alloc_tag_trace_mem_free(const void *ptr, struct alloc_tag *tag,
 }
 EXPORT_SYMBOL(alloc_tag_trace_mem_free);
 
-size_t alloc_tag_top_users(struct codetag_bytes *tags, size_t count, bool can_sleep)
+/*
+ * Trylocking the module list never blocks, but unlocking it can: if a writer
+ * queued up after a successful trylock, up_read() has to take the rwsem's
+ * wait_lock to wake the writer.
+ */
+static bool alloc_tag_can_trylock_module_list(void)
+{
+	/*
+	 * Not safe from NMI (might have interrupted the lock holder).
+	 * Not safe during panic (the lock holder might have been stopped
+	 * on another CPU).
+	 */
+	if (in_nmi() || panic_in_progress())
+		return false;
+
+	/*
+	 * On PREEMPT_RT the unlock slow path uses raw_spin_lock_irq() and
+	 * raw_spin_unlock_irq() which would enable interrupts unconditionally.
+	 */
+	if (IS_ENABLED(CONFIG_PREEMPT_RT) && (in_hardirq() || irqs_disabled()))
+		return false;
+
+	return true;
+}
+
+struct codetag_bytes {
+	struct codetag *ct;
+	s64 bytes;
+	u64 calls;
+};
+
+static size_t alloc_tag_top_users(struct codetag_bytes *tags, size_t count)
 {
 	struct codetag_iterator iter;
 	struct codetag *ct;
 	struct codetag_bytes n;
 	unsigned int i, nr = 0;
-
-	if (IS_ERR_OR_NULL(alloc_tag_cttype))
-		return 0;
-
-	if (can_sleep)
-		codetag_lock_module_list(alloc_tag_cttype);
-	else if (!codetag_trylock_module_list(alloc_tag_cttype))
-		return 0;
 
 	iter = codetag_get_ct_iter(alloc_tag_cttype);
 	while ((ct = codetag_next_ct(&iter))) {
@@ -612,6 +638,7 @@ size_t alloc_tag_top_users(struct codetag_bytes *tags, size_t count, bool can_sl
 
 		n.ct	= ct;
 		n.bytes = counter.bytes;
+		n.calls = counter.calls;
 
 		for (i = 0; i < nr; i++)
 			if (n.bytes > tags[i].bytes)
@@ -627,9 +654,58 @@ size_t alloc_tag_top_users(struct codetag_bytes *tags, size_t count, bool can_sl
 		}
 	}
 
-	codetag_unlock_module_list(alloc_tag_cttype);
-
 	return nr;
+}
+
+void alloc_tag_show_top_users(void)
+{
+	/*
+	 * Prevents concurrent reports from interleaving. Use an atomic instead
+	 * of a lock to keep it valid in any context, including hardirq, NMI,
+	 * and on PREEMPT_RT.
+	 */
+	static atomic_t mem_alloc_profiling_busy;
+	struct codetag_bytes tags[10];
+	size_t i, nr;
+
+	if (IS_ERR_OR_NULL(alloc_tag_cttype))
+		return;
+
+	if (!alloc_tag_can_trylock_module_list())
+		return;
+
+	if (atomic_cmpxchg(&mem_alloc_profiling_busy, 0, 1))
+		return;
+
+	if (!codetag_trylock_module_list(alloc_tag_cttype))
+		goto out;
+
+	nr = alloc_tag_top_users(tags, ARRAY_SIZE(tags));
+	if (nr) {
+		pr_notice("Memory allocations (profiling is currently turned %s):\n",
+			  mem_alloc_profiling_enabled() ? "on" : "off");
+		for (i = 0; i < nr; i++) {
+			struct codetag *ct = tags[i].ct;
+			char bytes[10];
+
+			string_get_size(tags[i].bytes, 1, STRING_UNITS_2,
+					bytes, sizeof(bytes));
+
+			/* Same as alloc_tag_to_text() but w/o intermediate buffer */
+			if (ct->modname)
+				pr_notice("%12s %8llu %s:%u [%s] func:%s\n",
+					  bytes, tags[i].calls, ct->filename,
+					  ct->lineno, ct->modname, ct->function);
+			else
+				pr_notice("%12s %8llu %s:%u func:%s\n",
+					  bytes, tags[i].calls, ct->filename,
+					  ct->lineno, ct->function);
+		}
+	}
+
+	codetag_unlock_module_list(alloc_tag_cttype);
+out:
+	atomic_set_release(&mem_alloc_profiling_busy, 0);
 }
 
 void pgalloc_tag_split(struct folio *folio, int old_order, int new_order)
@@ -991,9 +1067,10 @@ static void *reserve_module_tags(struct module *mod, unsigned long size,
 		mas.last = offset + size - 1;
 		mas_store(&mas, mod);
 		if (mas_is_err(&mas)) {
+			/* mas_erase() resets the error in the maple state */
+			ret = ERR_PTR(xa_err(mas.node));
 			mas.index = pad_start;
 			mas_erase(&mas);
-			ret = ERR_PTR(xa_err(mas.node));
 		}
 	} else {
 		mas.last = offset + size - 1;
@@ -1067,10 +1144,20 @@ static void release_module_tags(struct module *mod, bool used)
 		used = false;
 	}
 release_area:
-	mas_store(&mas, used ? &unloaded_mod : NULL);
+	/*
+	 * Replacing the entry in place does not need new maple tree nodes and
+	 * cannot fail. Removing it might, and mas_store() allocates them with
+	 * GFP_NOWAIT. A failure would leave the area reserved forever, with a
+	 * stale module pointer in it. Use mas_erase(), which does not fail.
+	 */
+	if (used)
+		mas_store(&mas, &unloaded_mod);
+	else
+		mas_erase(&mas);
+
 	val = mas_prev_range(&mas, 0);
 	if (val == &prepend_mod)
-		mas_store(&mas, NULL);
+		mas_erase(&mas);
 out:
 	mas_unlock(&mas);
 }

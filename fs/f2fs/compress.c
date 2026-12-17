@@ -577,14 +577,18 @@ bool f2fs_is_compress_level_valid(int alg, int lvl)
 }
 
 static mempool_t *compress_page_pool;
-static int num_compress_pages = 512;
+/* in units of 4KB, so the mempool size doesn't depend on PAGE_SIZE */
+static unsigned int num_compress_pages = 512;
 module_param(num_compress_pages, uint, 0444);
 MODULE_PARM_DESC(num_compress_pages,
-		"Number of intermediate compress pages to preallocate");
+		"Number of 4KB intermediate compress pages to preallocate");
 
 int __init f2fs_init_compress_mempool(void)
 {
-	compress_page_pool = mempool_create_page_pool(num_compress_pages, 0);
+	unsigned int nr_pages = DIV_ROUND_UP(num_compress_pages,
+					     PAGE_SIZE / SZ_4K);
+
+	compress_page_pool = mempool_create_page_pool(nr_pages, 0);
 	return compress_page_pool ? 0 : -ENOMEM;
 }
 
@@ -792,7 +796,8 @@ void f2fs_decompress_cluster(struct decompress_io_ctx *dic, bool in_task)
 
 		/* Avoid f2fs_commit_super in irq context */
 		f2fs_handle_error(sbi, ERROR_FAIL_DECOMPRESSION);
-		fserror_report_file_metadata(dic->inode, ret, GFP_NOFS);
+		fserror_report_file_metadata(dic->inode, ret,
+					     in_task ? GFP_NOFS : GFP_NOWAIT);
 		goto out_release;
 	}
 
@@ -1743,6 +1748,8 @@ continue_unlock:
 		ret = f2fs_write_single_data_page(folio, &submitted,
 						NULL, NULL, wbc, io_type,
 						compr_blocks, false);
+		/* Some blocks can be submitted before an error. */
+		*submitted_p += submitted;
 		if (ret) {
 			if (ret == 1) {
 				ret = 0;
@@ -1760,8 +1767,6 @@ continue_unlock:
 			}
 			goto out;
 		}
-
-		*submitted_p += submitted;
 	}
 
 out:

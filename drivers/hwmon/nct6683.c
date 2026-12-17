@@ -395,10 +395,8 @@ struct nct6683_data {
 	u16 curve_writable;		/* channels with a writable curve */
 	u16 src_writable;		/* channels with a writable curve source */
 
-#ifdef CONFIG_PM
 	/* Remember extra register values over suspend/resume */
 	u8 hwm_cfg;
-#endif
 
 	/* Manual fan control set through sysfs, restored on resume */
 	u16 pwm_manual;			/* channels set to manual mode */
@@ -1215,10 +1213,16 @@ store_pwm_enable(struct device *dev, struct device_attribute *attr,
 	manual = val == 1;
 
 	mutex_lock(&data->update_lock);
-	/* Keep the current duty cycle when switching to manual mode */
+	/*
+	 * Keep the current duty cycle when switching to manual mode. If the
+	 * fan is already in manual mode with a duty cycle to restore, keep
+	 * that one: the fan output may not have reached it yet.
+	 */
 	cmd = manual ? nct6683_read(data, nct6683_pwm_reg(index)) : -1;
 	if (nct6683_pwm_manual(data, index) != manual)
 		err = nct6683_fan_ctrl_update(data, index, manual, cmd);
+	else if (manual && (data->pwm_manual & BIT(index)))
+		cmd = data->pwm_cmd[index];
 	if (!err) {
 		if (manual) {
 			data->pwm_manual |= BIT(index);
@@ -2130,7 +2134,6 @@ static int nct6683_probe(struct platform_device *pdev)
 	return PTR_ERR_OR_ZERO(hwmon_dev);
 }
 
-#ifdef CONFIG_PM
 static int nct6683_suspend(struct device *dev)
 {
 	struct nct6683_data *data = nct6683_update_device(dev);
@@ -2207,22 +2210,12 @@ out:
 	return 0;
 }
 
-static const struct dev_pm_ops nct6683_dev_pm_ops = {
-	.suspend = nct6683_suspend,
-	.resume = nct6683_resume,
-	.freeze = nct6683_suspend,
-	.restore = nct6683_resume,
-};
-
-#define NCT6683_DEV_PM_OPS	(&nct6683_dev_pm_ops)
-#else
-#define NCT6683_DEV_PM_OPS	NULL
-#endif /* CONFIG_PM */
+static DEFINE_SIMPLE_DEV_PM_OPS(nct6683_dev_pm_ops, nct6683_suspend, nct6683_resume);
 
 static struct platform_driver nct6683_driver = {
 	.driver = {
 		.name	= DRVNAME,
-		.pm	= NCT6683_DEV_PM_OPS,
+		.pm	= pm_sleep_ptr(&nct6683_dev_pm_ops),
 	},
 	.probe		= nct6683_probe,
 };

@@ -1088,7 +1088,7 @@ static struct mm_struct *mm_init(struct mm_struct *mm, struct task_struct *p)
 	mt_init_flags(&mm->mm_mt, MM_MT_FLAGS);
 	mt_set_external_lock(&mm->mm_mt, &mm->mmap_lock);
 	atomic_set(&mm->mm_users, 1);
-	atomic_set(&mm->mm_count, 1);
+	atomic_long_set(&mm->mm_count, 1);
 	atomic_set(&mm->mm_procs, 1);
 	seqcount_init(&mm->write_protect_seq);
 	mmap_init_lock(mm);
@@ -1134,7 +1134,7 @@ static struct mm_struct *mm_init(struct mm_struct *mm, struct task_struct *p)
 	if (init_new_context(p, mm))
 		goto fail_nocontext;
 
-	if (mm_alloc_cid(mm, p))
+	if (mm_alloc_cid(mm))
 		goto fail_cid;
 
 	if (mm_alloc_sched(mm))
@@ -2546,7 +2546,7 @@ __latent_entropy struct task_struct *copy_process(
 	 * child missed SIGKILL.  If current is not in the same namespace,
 	 * we can't rely on fatal_signal_pending() below.
 	 */
-	if (unlikely(!(ns_of_pid(pid)->pid_allocated & PIDNS_ADDING))) {
+	if (unlikely(!(READ_ONCE(ns_of_pid(pid)->pid_allocated) & PIDNS_ADDING))) {
 		retval = -ENOMEM;
 		goto bad_fork_core_free;
 	}
@@ -2562,8 +2562,10 @@ __latent_entropy struct task_struct *copy_process(
 	/*
 	 * One for the user space visible state that goes away when reaped.
 	 * One for the scheduler.
+	 *
+	 * The release pairs with bpf_task_real_parent().
 	 */
-	refcount_set(&p->rcu_users, 2);
+	refcount_set_release(&p->rcu_users, 2);
 
 	/*
 	 * Copy seccomp details explicitly here, in case they were changed
@@ -2762,6 +2764,8 @@ struct task_struct * __init fork_idle(int cpu)
 	task = copy_process(&init_struct_pid, 0, cpu_to_node(cpu), &args);
 	if (!IS_ERR(task)) {
 		init_idle_pids(task);
+		/* Idle tasks never get a new parent, so use one that stays. */
+		RCU_INIT_POINTER(task->real_parent, &init_task);
 		init_idle(task, cpu);
 	}
 

@@ -802,7 +802,7 @@ struct fuse_conn {
 	/** @vdax_mode: Virtiofs DAX mode */
 	enum fuse_vdax_mode vdax_mode;
 
-	/** @dax: Dax specific conn data, non-NULL if virtiofs DAX is enabled */
+	/** @vdax: Dax specific conn data, non-NULL if virtiofs DAX is enabled */
 	struct fuse_conn_vdax *vdax;
 #endif
 
@@ -1269,6 +1269,8 @@ struct posix_acl *fuse_get_acl(const struct mnt_idmap *idmap,
 			       struct dentry *dentry, int type);
 int fuse_set_acl(const struct mnt_idmap *, struct dentry *dentry,
 		 struct posix_acl *acl, int type);
+
+bool fuse_size_change_allowed(struct inode *inode);
 
 /* readdir.c */
 int fuse_readdir(struct file *file, struct dir_context *ctx);

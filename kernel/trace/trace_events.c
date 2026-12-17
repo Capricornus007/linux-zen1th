@@ -3393,8 +3393,8 @@ event_create_dir(struct eventfs_inode *parent, struct trace_event_file *file)
 		{
 			.name		= "format",
 			.callback	= event_callback,
-			.release	= event_release,
 			.read_only	= true,
+			.release	= event_release,
 		},
 #ifdef CONFIG_PERF_EVENTS
 		{

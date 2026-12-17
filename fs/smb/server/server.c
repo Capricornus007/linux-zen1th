@@ -42,19 +42,28 @@ struct server_ctrl_struct {
 };
 
 static DEFINE_MUTEX(ctrl_lock);
+/* Protects the strings in server_conf.conf[] */
+DEFINE_MUTEX(server_conf_lock);
 
 static int ___server_conf_set(int idx, char *val)
 {
+	char *new, *old;
+
 	if (idx >= ARRAY_SIZE(server_conf.conf))
 		return -EINVAL;
 
 	if (!val || val[0] == 0x00)
 		return -EINVAL;
 
-	kfree(server_conf.conf[idx]);
-	server_conf.conf[idx] = kstrdup(val, KSMBD_DEFAULT_GFP);
-	if (!server_conf.conf[idx])
+	new = kstrdup(val, KSMBD_DEFAULT_GFP);
+	if (!new)
 		return -ENOMEM;
+
+	mutex_lock(&server_conf_lock);
+	old = server_conf.conf[idx];
+	server_conf.conf[idx] = new;
+	mutex_unlock(&server_conf_lock);
+	kfree(old);
 	return 0;
 }
 
@@ -572,10 +581,12 @@ static void server_conf_free(void)
 {
 	int i;
 
+	mutex_lock(&server_conf_lock);
 	for (i = 0; i < ARRAY_SIZE(server_conf.conf); i++) {
 		kfree(server_conf.conf[i]);
 		server_conf.conf[i] = NULL;
 	}
+	mutex_unlock(&server_conf_lock);
 }
 
 static int server_conf_init(void)
@@ -832,13 +843,9 @@ static int __init ksmbd_server_init(void)
 	if (ret)
 		goto err_destroy_work_pools;
 
-	ret = ksmbd_ipc_init();
-	if (ret)
-		goto err_exit_file_cache;
-
 	ret = ksmbd_init_global_file_table();
 	if (ret)
-		goto err_ipc_release;
+		goto err_exit_file_cache;
 
 	ret = ksmbd_inode_hash_init();
 	if (ret)
@@ -856,8 +863,17 @@ static int __init ksmbd_server_init(void)
 	if (ret)
 		goto err_workqueue_destroy;
 
+	ret = ksmbd_ipc_init();
+	if (ret)
+		goto err_conn_wq_destroy;
+
+	if (create_proc_files())
+		pr_warn("Unable to create files procfs entry\n");
+
 	return 0;
 
+err_conn_wq_destroy:
+	ksmbd_conn_wq_destroy();
 err_workqueue_destroy:
 	ksmbd_workqueue_destroy();
 err_crypto_destroy:
@@ -866,8 +882,6 @@ err_release_inode_hash:
 	ksmbd_release_inode_hash();
 err_destroy_file_table:
 	ksmbd_free_global_file_table();
-err_ipc_release:
-	ksmbd_ipc_release();
 err_exit_file_cache:
 	ksmbd_exit_file_cache();
 err_destroy_work_pools:

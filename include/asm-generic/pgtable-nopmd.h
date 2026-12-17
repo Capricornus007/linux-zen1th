@@ -43,7 +43,7 @@ static inline void pud_clear(pud_t *pud)	{ }
 	set_pmd((pmd_t *)(pudptr), (pmd_t) { pudval });			\
 })
 
-static __always_inline pud_t pudp_get(const pud_t *pudp)
+static inline pud_t pudp_get(const pud_t *pudp)
 {
 	pud_t dummy = { 0 };
 

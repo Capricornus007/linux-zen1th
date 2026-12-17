@@ -238,6 +238,8 @@ extern struct dentry *__d_lookup(const struct dentry *, const struct qstr *);
 extern struct dentry *__d_lookup_rcu(const struct dentry *parent,
 				const struct qstr *name, unsigned *seq);
 
+void d_detach_cursor(struct dentry *cursor);
+
 /*
  * pipe.c
  */
@@ -268,6 +270,7 @@ int do_statx_fd(int fd, unsigned int flags, unsigned int mask,
 /*
  * fs/splice.c:
  */
+void pipe_clear_nowait(struct file *file);
 ssize_t splice_file_to_pipe(struct file *in,
 			    struct pipe_inode_info *opipe,
 			    loff_t *offset,
@@ -370,3 +373,12 @@ void failfs_get_root(struct path *path);
 void __init failfs_init(void);
 bool failfs_mnt(const struct vfsmount *mnt);
 int failfs_current_chdir(void);
+
+/*
+ * fs/write_streams.c
+ */
+struct write_stream_pool;
+int write_stream_alloc_fd(struct write_stream_pool *pool, struct file *file);
+int write_stream_get_id(struct file *file,
+			const struct write_stream_pool *pool);
+int inode_set_write_stream(struct inode *inode, u16 id);

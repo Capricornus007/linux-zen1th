@@ -59,6 +59,19 @@ config RESET_BCM6345
 	help
 	  This enables the reset controller driver for BCM6345 SoCs.
 
+config RESET_BCMBCA_PMB
+	tristate "Broadcom BCMBCA PMB reset controller"
+	depends on ARCH_BCMBCA || COMPILE_TEST
+	depends on OF && HAS_IOMEM
+	depends on MFD_BCMBCA_PMB
+	select REGMAP
+	default MFD_BCMBCA_PMB
+	help
+	  Reset BCMBCA blocks through the Power Management Bus (PMB) of
+	  the third generation Power Management Controller (PMC3).
+
+	  The module will be called reset-bcmbca-pmb.
+
 config RESET_BERLIN
 	tristate "Berlin Reset Driver"
 	depends on ARCH_BERLIN || COMPILE_TEST
@@ -97,6 +110,7 @@ config RESET_EIC7700
 	bool "Reset controller driver for ESWIN SoCs"
 	depends on ARCH_ESWIN || COMPILE_TEST
 	default ARCH_ESWIN
+	select REGMAP_MMIO
 	help
 	  This enables the reset controller driver for ESWIN SoCs. This driver is
 	  specific to ESWIN SoCs and should only be enabled if using such hardware.
@@ -166,6 +180,7 @@ config RESET_IMX8MP_AUDIOMIX
 	depends on ARCH_MXC || COMPILE_TEST
 	select AUXILIARY_BUS
 	default CLK_IMX8MP
+	select REGMAP_MMIO
 	help
 	  This enables the reset controller driver for i.MX8MP AudioMix
 

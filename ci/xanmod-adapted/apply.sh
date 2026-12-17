@@ -42,6 +42,7 @@ net/ipv4/tcp.c
 net/ipv4/tcp_bbr.c
 net/ipv4/tcp_input.c
 net/ipv4/tcp_output.c
+net/ipv4/tcp_minisocks.c
 SKIP
 
 patch -Np1 --fuzz=0 < /tmp/xan-adapted/next-adapted.patch

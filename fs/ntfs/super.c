@@ -1936,7 +1936,8 @@ get_ctx_vol_failed:
 	kvfree(rp);
 	/* Get the root directory inode so we can do path lookups. */
 	vol->root_ino = ntfs_iget(sb, FILE_root);
-	if (IS_ERR(vol->root_ino)) {
+	if (IS_ERR(vol->root_ino) ||
+	    !S_ISDIR(vol->root_ino->i_mode)) {
 		if (!IS_ERR(vol->root_ino))
 			iput(vol->root_ino);
 		ntfs_error(sb, "Failed to load root directory.");
@@ -3089,7 +3090,7 @@ static void ntfs_workqueue_destroy(void)
 static const char ntfs_index_ctx_cache_name[] = "ntfs_index_ctx_cache";
 static const char ntfs_attr_ctx_cache_name[] = "ntfs_attr_ctx_cache";
 static const char ntfs_name_cache_name[] = "ntfs_name_cache";
-static const char ntfs_inode_cache_name[] = "ntfs_inode_cache";
+static const char ntfs_inode_cache_name[] = "ntfs_extent_inode_cache";
 static const char ntfs_big_inode_cache_name[] = "ntfs_big_inode_cache";
 
 static int __init init_ntfs_fs(void)

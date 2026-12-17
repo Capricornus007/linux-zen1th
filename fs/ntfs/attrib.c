@@ -2682,7 +2682,7 @@ static int ntfs_non_resident_attr_record_add(struct ntfs_inode *ni, __le32 type,
 	struct mft_record *m;
 	struct ntfs_inode *base_ni;
 	int err, offset;
-	u32 ic;
+	u32 ic, csize_len;
 
 	if (!ni || dataruns_size <= 0 || (!name && name_len))
 		return -EINVAL;
@@ -2727,12 +2727,18 @@ static int ntfs_non_resident_attr_record_add(struct ntfs_inode *ni, __le32 type,
 	a = ctx->attr;
 	m = ctx->mrec;
 
+	/*
+	 * Only the first extent of a sparse or compressed attribute has the
+	 * compressed_size field.
+	 */
+	csize_len = (flags & (ATTR_IS_COMPRESSED | ATTR_IS_SPARSE)) &&
+		!lowest_vcn ? sizeof(a->data.non_resident.compressed_size) : 0;
+
 	/* Make room for attribute. */
 	dataruns_size = (dataruns_size + 7) & ~7;
 	length = offsetof(struct attr_record, data.non_resident.compressed_size) +
 		((sizeof(__le16) * name_len + 7) & ~7) + dataruns_size +
-		((flags & (ATTR_IS_COMPRESSED | ATTR_IS_SPARSE)) ?
-		 sizeof(a->data.non_resident.compressed_size) : 0);
+		csize_len;
 	err = ntfs_make_room_for_attr(ctx->mrec, (u8 *) ctx->attr, length);
 	if (err) {
 		pr_err("Failed to make room for attribute\n");
@@ -2746,14 +2752,18 @@ static int ntfs_non_resident_attr_record_add(struct ntfs_inode *ni, __le32 type,
 	a->name_length = name_len;
 	a->name_offset = cpu_to_le16(offsetof(struct attr_record,
 					      data.non_resident.compressed_size) +
-			((flags & (ATTR_IS_COMPRESSED | ATTR_IS_SPARSE)) ?
-			 sizeof(a->data.non_resident.compressed_size) : 0));
+			csize_len);
 	a->flags = flags;
 	a->instance = m->next_attr_instance;
 	a->data.non_resident.lowest_vcn = cpu_to_le64(lowest_vcn);
 	a->data.non_resident.mapping_pairs_offset = cpu_to_le16(length - dataruns_size);
+	/*
+	 * Readers take the compression unit from the first extent only, and
+	 * ntfs3 refuses a non-zero one in a later extent.
+	 */
 	a->data.non_resident.compression_unit =
-		(flags & ATTR_IS_COMPRESSED) ? STANDARD_COMPRESSION_UNIT : 0;
+		(flags & ATTR_IS_COMPRESSED) && !lowest_vcn ?
+		STANDARD_COMPRESSION_UNIT : 0;
 	/* If @lowest_vcn == 0, than setup empty attribute. */
 	if (!lowest_vcn) {
 		a->data.non_resident.highest_vcn = cpu_to_le64(-1);
@@ -3334,7 +3344,7 @@ int ntfs_attr_open(struct ntfs_inode *ni, const __le32 type,
 		 * Also prevent compression on NTFS version < 3.0
 		 * or cluster size > 4K or compression is disabled
 		 */
-		a->flags &= ~ATTR_COMPRESSION_MASK;
+		a->flags &= cpu_to_le16(U16_MAX) ^ ATTR_COMPRESSION_MASK;
 		if (NInoCompressed(ni)
 				&& (ni->vol->major_ver >= 3)
 				&& NVolCompression(ni->vol)
@@ -3889,6 +3899,28 @@ out:
 	return err;
 }
 
+/*
+ * ntfs_attr_extent_flags - flags for a new extent of a non-resident attribute
+ * @ni:		ntfs inode of the attribute
+ *
+ * Give a new extent the compression, sparse and encryption flags of the
+ * attribute, as ntfs-3g and ntfs3 do. Other implementations validate an
+ * extent by its own flags. For example, ntfs3 only allows vcns past the end
+ * of the volume in an extent flagged sparse or compressed.
+ */
+static __le16 ntfs_attr_extent_flags(struct ntfs_inode *ni)
+{
+	__le16 flags = 0;
+
+	if (NInoCompressed(ni))
+		flags |= ATTR_IS_COMPRESSED;
+	if (NInoSparse(ni))
+		flags |= ATTR_IS_SPARSE;
+	if (NInoEncrypted(ni))
+		flags |= ATTR_IS_ENCRYPTED;
+	return flags;
+}
+
 #define NTFS_VCN_DELETE_MARK -2
 /*
  * ntfs_attr_update_mapping_pairs - update mapping pairs for ntfs attribute
@@ -4239,7 +4271,8 @@ retry:
 			mp_size = cur_max_mp_size;
 		/* Add attribute extent to new record. */
 		err = ntfs_non_resident_attr_record_add(ext_ni, ni->type,
-				ni->name, ni->name_len, stop_vcn, mp_size, 0);
+				ni->name, ni->name_len, stop_vcn, mp_size,
+				ntfs_attr_extent_flags(ni));
 		if (err < 0) {
 			ntfs_error(sb, "Could not add attribute extent");
 			unmap_mft_record(ext_ni);
@@ -4480,6 +4513,59 @@ static int ntfs_non_resident_attr_shrink(struct ntfs_inode *ni,
 
 	if (first_free_vcn < 0)
 		return -EINVAL;
+
+	/*
+	 * Write the new sizes before freeing the clusters past them.  A
+	 * failure after that leaves the attribute with more clusters than its
+	 * size needs, which is valid.  Freeing first left the old data size
+	 * above the new allocated size when the size update failed, and the
+	 * inode then failed to load as corrupt.
+	 */
+	ctx = ntfs_attr_get_search_ctx(base_ni, NULL);
+	if (IS_ERR(ctx)) {
+		ntfs_error(vol->sb, "%s: Failed to get search context", __func__);
+		return PTR_ERR(ctx);
+	}
+
+	err = ntfs_attr_lookup(ni->type, ni->name, ni->name_len,
+			       CASE_SENSITIVE, 0, NULL, 0, ctx);
+	if (err) {
+		if (err == -ENOENT)
+			err = -EIO;
+		ntfs_debug("Eeek! Lookup of first attribute extent failed.\n");
+		goto put_err_out;
+	}
+
+	/*
+	 * Update data and initialized size.  A rollback can pass a size
+	 * above the data size to keep preallocated clusters, so never raise
+	 * them.
+	 */
+	if (newsize < ni->data_size) {
+		ni->data_size = newsize;
+		ctx->attr->data.non_resident.data_size = cpu_to_le64(newsize);
+	}
+	if (newsize < ni->initialized_size) {
+		ni->initialized_size = newsize;
+		ctx->attr->data.non_resident.initialized_size = cpu_to_le64(newsize);
+	}
+	mark_mft_record_dirty(ctx->ntfs_ino);
+	ntfs_attr_put_search_ctx(ctx);
+
+	/* Update data size in the index. */
+	if (ni->type == AT_DATA && ni->name == AT_UNNAMED)
+		NInoSetFileNameDirty(ni);
+
+	/*
+	 * Drop any page-cache folios that now lie beyond the shrunk
+	 * attribute. The clusters backing them are freed below and the
+	 * runlist truncated, so leaving stale dirty folios around makes a
+	 * later writeback map a vcn past the new allocation, which fails with
+	 * -ENOENT and loses the write.
+	 */
+	if (!pagecache_truncated)
+		truncate_inode_pages(VFS_I(ni)->i_mapping, newsize);
+
 	/*
 	 * Compare the new allocation with the old one and only deallocate
 	 * clusters if there is a change.
@@ -4551,63 +4637,36 @@ static int ntfs_non_resident_attr_shrink(struct ntfs_inode *ni,
 			up_write(&ni->runlist.lock);
 	}
 
-	/* Get the first attribute record. */
-	ctx = ntfs_attr_get_search_ctx(base_ni, NULL);
-	if (IS_ERR(ctx)) {
-		ntfs_error(vol->sb, "%s: Failed to get search context", __func__);
-		return PTR_ERR(ctx);
-	}
-
-	err = ntfs_attr_lookup(ni->type, ni->name, ni->name_len,
-				CASE_SENSITIVE, 0, NULL, 0, ctx);
-	if (err) {
-		if (err == -ENOENT)
-			err = -EIO;
-		ntfs_debug("Eeek! Lookup of first attribute extent failed. Leaving inconstant metadata.\n");
-		goto put_err_out;
-	}
-
-	/* Update data and initialized size. */
-	ni->data_size = newsize;
-	ctx->attr->data.non_resident.data_size = cpu_to_le64(newsize);
-	if (newsize < ni->initialized_size) {
-		ni->initialized_size = newsize;
-		ctx->attr->data.non_resident.initialized_size = cpu_to_le64(newsize);
-	}
-
 	/*
-	 * Drop any page-cache folios that now lie beyond the shrunk
-	 * attribute. The clusters backing them have just been freed and the
-	 * runlist truncated, so leaving stale dirty folios around makes a
-	 * later writeback map a vcn past the new allocation, which fails with
-	 * -ENOENT and loses the write.
+	 * If the attribute now has zero size, make it resident.  This is
+	 * optional, so a failure leaves it non-resident.
 	 */
-	if (!pagecache_truncated)
-		truncate_inode_pages(VFS_I(ni)->i_mapping, newsize);
-
-	/* Update data size in the index. */
-	if (ni->type == AT_DATA && ni->name == AT_UNNAMED)
-		NInoSetFileNameDirty(ni);
-
-	/* If the attribute now has zero size, make it resident. */
 	if (!newsize && !NInoEncrypted(ni) && !NInoCompressed(ni)) {
-		if (!runlist_locked)
-			down_write(&ni->runlist.lock);
-		err = ntfs_attr_make_resident(ni, ctx);
-		if (!runlist_locked)
-			up_write(&ni->runlist.lock);
+		ctx = ntfs_attr_get_search_ctx(base_ni, NULL);
+		if (IS_ERR(ctx)) {
+			ntfs_error(vol->sb, "%s: Failed to get search context",
+				   __func__);
+			return 0;
+		}
+		err = ntfs_attr_lookup(ni->type, ni->name, ni->name_len,
+				       CASE_SENSITIVE, 0, NULL, 0, ctx);
 		if (err) {
-			/* If couldn't make resident, just continue. */
-			if (err != -EPERM)
+			ntfs_error(vol->sb,
+				   "Lookup of the shrunk attribute failed (%d), leaving it non-resident",
+				   err);
+		} else {
+			if (!runlist_locked)
+				down_write(&ni->runlist.lock);
+			err = ntfs_attr_make_resident(ni, ctx);
+			if (!runlist_locked)
+				up_write(&ni->runlist.lock);
+			if (err && err != -EPERM)
 				ntfs_error(ni->vol->sb,
 					"Failed to make attribute resident. Leaving as is...\n");
+			mark_mft_record_dirty(ctx->ntfs_ino);
 		}
+		ntfs_attr_put_search_ctx(ctx);
 	}
-
-	/* Set the inode dirty so it is written out later. */
-	mark_mft_record_dirty(ctx->ntfs_ino);
-	/* Done! */
-	ntfs_attr_put_search_ctx(ctx);
 	return 0;
 put_err_out:
 	ntfs_attr_put_search_ctx(ctx);
@@ -5410,8 +5469,12 @@ int ntfs_attr_truncate_i_locked(struct ntfs_inode *ni, const s64 newsize,
 					ni, newsize, locked_ni, false);
 	} else
 		err = ntfs_resident_attr_resize(ni, newsize, 0, holes);
-	if (!err && NInoAttr(ni))
-		i_size_write(VFS_I(ni), newsize);
+	/*
+	 * A failed shrink can come after the new size was written, so stay
+	 * on the size in the record.
+	 */
+	if (NInoAttr(ni))
+		i_size_write(VFS_I(ni), err ? ni->data_size : newsize);
 	ntfs_debug("Return status %d\n", err);
 	return err;
 }
@@ -5822,50 +5885,22 @@ int ntfs_non_resident_attr_insert_range(struct ntfs_inode *ni, s64 start_vcn, s6
 {
 	struct ntfs_inode *base_ni = ntfs_base_inode(ni);
 	struct ntfs_volume *vol = ni->vol;
-	struct runlist_element *hole_rl, *rl;
 	struct ntfs_attr_search_ctx *ctx;
 	int ret;
-	size_t new_rl_count;
 
 	if (ni->type != AT_DATA)
 		return -EOPNOTSUPP;
 	if (start_vcn > ntfs_bytes_to_cluster(vol, ni->allocated_size))
 		return -EINVAL;
 
-	hole_rl = kmalloc(sizeof(*hole_rl) * 2, GFP_NOFS);
-	if (!hole_rl)
-		return -ENOMEM;
-	hole_rl[0].vcn = start_vcn;
-	hole_rl[0].lcn = LCN_HOLE;
-	hole_rl[0].length = len;
-	hole_rl[1].vcn = start_vcn + len;
-	hole_rl[1].lcn = LCN_ENOENT;
-	hole_rl[1].length = 0;
-
 	down_write(&ni->runlist.lock);
 	ret = ntfs_attr_map_whole_runlist(ni);
+	if (!ret)
+		ret = ntfs_rl_insert_hole(&ni->runlist, start_vcn, len);
 	if (ret) {
 		up_write(&ni->runlist.lock);
-		kfree(hole_rl);
 		return ret;
 	}
-
-	rl = ntfs_rl_find_vcn_nolock(ni->runlist.rl, start_vcn);
-	if (!rl) {
-		up_write(&ni->runlist.lock);
-		kfree(hole_rl);
-		return -EIO;
-	}
-
-	rl = ntfs_rl_insert_range(ni->runlist.rl, (int)ni->runlist.count,
-				  hole_rl, 1, &new_rl_count);
-	if (IS_ERR(rl)) {
-		up_write(&ni->runlist.lock);
-		kfree(hole_rl);
-		return PTR_ERR(rl);
-	}
-	ni->runlist.rl =  rl;
-	ni->runlist.count = new_rl_count;
 
 	ni->allocated_size += ntfs_cluster_to_bytes(vol, len);
 	ni->data_size += ntfs_cluster_to_bytes(vol, len);

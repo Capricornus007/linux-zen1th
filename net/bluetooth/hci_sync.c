@@ -5554,7 +5554,7 @@ static int hci_get_mws_transport_config_sync(struct hci_dev *hdev)
 /* Check for Synchronization Train support */
 static int hci_read_sync_train_params_sync(struct hci_dev *hdev)
 {
-	if (!lmp_sync_train_capable(hdev))
+	if (!lmp_sync_train_capable(hdev) || !(hdev->commands[31] & 0x80))
 		return 0;
 
 	return __hci_cmd_sync_status(hdev, HCI_OP_READ_SYNC_TRAIN_PARAMS,
@@ -6318,7 +6318,7 @@ int hci_dev_close_sync(struct hci_dev *hdev)
 		disable_delayed_work(&conn->disc_work);
 		disable_delayed_work(&conn->auto_accept_work);
 		disable_delayed_work(&conn->idle_work);
-		disable_delayed_work(&conn->le_conn_timeout);
+		hci_conn_disable_le_timeout(conn);
 	}
 	hci_dev_unlock(hdev);
 
@@ -7608,7 +7608,10 @@ static int hci_le_create_conn_sync(struct hci_dev *hdev, void *data)
 	int err;
 	struct hci_conn *conn = data;
 
-	if (!hci_conn_valid(hdev, conn))
+	/* Nothing to do if the connection is gone or is being aborted. In the
+	 * latter case abort_conn_sync() takes care of cleaning it up.
+	 */
+	if (!hci_conn_valid(hdev, conn) || conn->abort_reason)
 		return -ECANCELED;
 
 	bt_dev_dbg(hdev, "conn %p", conn);
@@ -7957,7 +7960,10 @@ static int hci_acl_create_conn_sync(struct hci_dev *hdev, void *data)
 	struct hci_cp_create_conn cp;
 	int err;
 
-	if (!hci_conn_valid(hdev, conn))
+	/* Nothing to do if the connection is gone or is being aborted. In the
+	 * latter case abort_conn_sync() takes care of cleaning it up.
+	 */
+	if (!hci_conn_valid(hdev, conn) || conn->abort_reason)
 		return -ECANCELED;
 
 	/* Many controllers disallow HCI Create Connection while it is doing
@@ -8049,6 +8055,13 @@ static void create_le_conn_complete(struct hci_dev *hdev, void *data, int err)
 	if (err == -ECANCELED)
 		goto done;
 
+	/* Flush to make sure we send create conn cancel command if needed.
+	 * Flush before taking hdev->lock since le_conn_timeout() acquires
+	 * hdev->lock.
+	 */
+	if (err)
+		flush_delayed_work(&conn->le_conn_timeout);
+
 	hci_dev_lock(hdev);
 
 	if (!hci_conn_valid(hdev, conn))
@@ -8068,8 +8081,6 @@ static void create_le_conn_complete(struct hci_dev *hdev, void *data, int err)
 	if (conn->state != BT_CONNECT)
 		goto unlock;
 
-	/* Flush to make sure we send create conn cancel command if needed */
-	flush_delayed_work(&conn->le_conn_timeout);
 	hci_conn_failed(conn, bt_status(err));
 
 unlock:

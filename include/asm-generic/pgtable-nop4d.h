@@ -34,7 +34,7 @@ static inline bool pgd_leaf(pgd_t pgd)		{ return false; }
 	set_p4d((p4d_t *)(pgdptr), (p4d_t) { pgdval });			\
 })
 
-static __always_inline pgd_t pgdp_get(const pgd_t *pgdp)
+static inline pgd_t pgdp_get(const pgd_t *pgdp)
 {
 	pgd_t dummy = { 0 };
 

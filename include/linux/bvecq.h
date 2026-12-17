@@ -164,7 +164,7 @@ static inline bool bvecq_acquire_slot(const struct bvecq *bvecq, unsigned int sl
 }
 
 /**
- * bvecq_append - Get the next bvecq with appropriate barrier
+ * bvecq_append - Attach new bvecq to chain with appropriate barrier
  * @to: The bvecq to append to
  * @add: The bvecq to append
  *

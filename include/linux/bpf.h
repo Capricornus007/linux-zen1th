@@ -1737,8 +1737,11 @@ bool bpf_insn_is_indirect_target(const struct bpf_verifier_env *env, const struc
 				 int insn_idx);
 bool bpf_insn_fault_unwinds(const struct bpf_verifier_env *env, const struct bpf_prog *prog,
 			    int insn_idx);
+bool bpf_insn_maybe_misaligned(const struct bpf_verifier_env *env, const struct bpf_prog *prog,
+			       int insn_idx);
 int bpf_prog_fault_pad(const struct bpf_verifier_env *env, const struct bpf_prog *prog);
 u16 bpf_out_stack_arg_cnt(const struct bpf_verifier_env *env, const struct bpf_prog *prog);
+void *bpf_prog_cfi_stub(struct bpf_verifier_env *env, const struct bpf_prog *prog);
 #else
 static inline int bpf_trampoline_link_prog(struct bpf_tramp_node *node,
 					   struct bpf_trampoline *tr,
@@ -1986,6 +1989,8 @@ struct bpf_prog_aux {
 	bool in_recursion;
 	/* has insns that work with the arena base, see bpf_prog_has_arena_insns() */
 	bool uses_arena_insns;
+	/* a subprog that is entered by call insns of its program only */
+	bool direct_calls_only;
 	/* one of the entries of main_prog_aux, or the func that has its code */
 	bool is_entry;
 	struct {
@@ -2000,8 +2005,10 @@ struct bpf_prog_aux {
 	bool arena_stack_entry;
 	struct bpf_prog **func;
 	struct bpf_prog_aux *main_prog_aux;
-	/* main prog: there when the prog has timed may_goto */
-	struct bpf_timed_may_goto __percpu *timed_may_goto;
+	/* main prog: the prog has timed may_goto */
+	bool has_may_goto;
+	/* the function keeps the state of may_goto in the cpu register */
+	bool may_goto_in_reg;
 	void *jit_data; /* JIT specific data. arch dependent */
 	struct bpf_jit_poke_descriptor *poke_tab;
 	struct bpf_kfunc_desc_tab *kfunc_tab;
@@ -2364,6 +2371,12 @@ struct btf_member;
  *                          regular rcu gp, before it is freed. It is usually
  *                          needed if the struct_ops has sleepable prog. A
  *                          struct_ops map always waits for both.
+ * @direct_call: Set to true if the members are called without trampolines. The
+ *		 programs are C functions with the arguments of the members.
+ *		 Each call of a member is between bpf_struct_ops_enter() and
+ *		 bpf_struct_ops_exit(), or between the functions for sleepable
+ *		 programs. The latter are not enough for programs that are not
+ *		 sleepable, so @check_member has to refuse these.
  */
 struct bpf_struct_ops {
 	const struct bpf_verifier_ops *verifier_ops;
@@ -2387,7 +2400,19 @@ struct bpf_struct_ops {
 	int cgroup_atype;
 	bool free_after_tasks_rcu_gp;
 	bool free_after_mult_rcu_gp;
+	bool direct_call;
 };
+
+/* The main program gets the arguments of the struct_ops member instead of ctx */
+static inline bool bpf_prog_has_args(const struct bpf_prog *prog)
+{
+	return prog->aux->st_ops && prog->aux->st_ops->direct_call;
+}
+
+static inline const struct btf_func_model *bpf_prog_args(const struct bpf_prog *prog)
+{
+	return &prog->aux->st_ops->func_models[prog->expected_attach_type];
+}
 
 /* Every member of a struct_ops type has an instance even a member is not
  * an operator (function pointer). The "info" field will be assigned to

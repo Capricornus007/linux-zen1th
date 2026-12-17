@@ -112,6 +112,12 @@ static int steelseries_arctis_7_2018_request_status(struct hid_device *hdev)
 	if (ret)
 		return ret;
 
+	/*
+	 * Back-to-back requests may cause the device to return stale buffer
+	 * contents, resulting in incorrect battery reports.
+	 */
+	msleep(10);
+
 	return steelseries_send_output_report(hdev, battery, sizeof(battery));
 }
 

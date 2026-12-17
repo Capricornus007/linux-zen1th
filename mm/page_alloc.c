@@ -544,6 +544,17 @@ static void set_pageblock_migratetype(struct page *page,
 				  PAGEBLOCK_MIGRATETYPE_MASK | PAGEBLOCK_ISO_MASK);
 }
 
+static void change_pageblock_range(struct page *pageblock_page,
+				   int start_order, int migratetype)
+{
+	int nr_pageblocks = 1 << (start_order - pageblock_order);
+
+	while (nr_pageblocks--) {
+		set_pageblock_migratetype(pageblock_page, migratetype);
+		pageblock_page += pageblock_nr_pages;
+	}
+}
+
 void __meminit init_pageblock_migratetype(struct page *page,
 					  enum migratetype migratetype,
 					  bool isolate)
@@ -734,6 +745,19 @@ compaction_capture(struct capture_control *capc, struct page *page,
 	    is_migrate_isolate(migratetype))
 		return false;
 
+	/* HIGHATOMIC pages are reserved for atomic allocations. */
+	if (migratetype == MIGRATE_HIGHATOMIC)
+		return false;
+
+	/*
+	 * Under ALLOC_NOFRAGMENT the freelists give a request below
+	 * pageblock_order only its own migratetype, or a whole block to
+	 * claim. Do not hand out what they would refuse.
+	 */
+	if (migratetype != capc->migratetype &&
+	    no_partial_pageblock_steal(capc->alloc_flags, order))
+		return false;
+
 	/*
 	 * Do not let lower order allocations pollute a movable pageblock
 	 * unless compaction is also requesting movable pages.
@@ -745,9 +769,18 @@ compaction_capture(struct capture_control *capc, struct page *page,
 	    capc->migratetype != MIGRATE_MOVABLE)
 		return false;
 
-	if (migratetype != capc->migratetype)
+	if (migratetype != capc->migratetype) {
+		/*
+		 * The freelists convert a whole block they hand to another
+		 * migratetype, see try_to_claim_block(). Do the same, so that
+		 * pages freed from it later go to the right freelist.
+		 */
+		if (order >= pageblock_order)
+			change_pageblock_range(page, order, capc->migratetype);
+
 		trace_mm_page_alloc_extfrag(page, capc->order, order,
 					    capc->migratetype, migratetype);
+	}
 
 	capc->page = page;
 	return true;
@@ -894,17 +927,6 @@ buddy_merge_likely(unsigned long pfn, unsigned long buddy_pfn,
 
 	return find_buddy_page_pfn(higher_page, higher_page_pfn, order + 1,
 			NULL) != NULL;
-}
-
-static void change_pageblock_range(struct page *pageblock_page,
-				   int start_order, int migratetype)
-{
-	int nr_pageblocks = 1 << (start_order - pageblock_order);
-
-	while (nr_pageblocks--) {
-		set_pageblock_migratetype(pageblock_page, migratetype);
-		pageblock_page += pageblock_nr_pages;
-	}
 }
 
 /*
@@ -2391,7 +2413,7 @@ __rmqueue_claim(struct zone *zone, int order, int start_migratetype,
 	 * i.e. orders < pageblock_order. If there are no local zones free,
 	 * the zonelists will be reiterated without ALLOC_NOFRAGMENT.
 	 */
-	if (order < pageblock_order && alloc_flags & ALLOC_NOFRAGMENT)
+	if (no_partial_pageblock_steal(alloc_flags, order))
 		min_order = pageblock_order;
 
 	/*
@@ -3129,10 +3151,9 @@ void split_page(struct page *page, unsigned int order)
 
 	VM_WARN_ON_PAGE(!page_count(page), page);
 
+	__split_page(page, order);
 	for (i = 1; i < (1 << order); i++)
 		set_page_refcounted(page + i);
-
-	__split_page(page, order);
 }
 EXPORT_SYMBOL_GPL(split_page);
 
@@ -3670,8 +3691,8 @@ bool __zone_watermark_ok_mt(struct zone *z, unsigned int order,
 			continue;
 
 		for (mt = 0; mt < MIGRATE_PCPTYPES; mt++) {
-			if ((alloc_flags & ALLOC_NOFRAGMENT) &&
-			    mt != migratetype && o < pageblock_order)
+			if (mt != migratetype &&
+			    no_partial_pageblock_steal(alloc_flags, o))
 				continue;
 			if (!free_area_empty(area, mt))
 				return true;
@@ -3702,8 +3723,8 @@ bool __zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
 			 long free_pages)
 {
 	/* Serving an ALLOC_NOFRAGMENT request needs __zone_watermark_ok_mt() */
-	VM_WARN_ON_ONCE(order && order < pageblock_order &&
-			(alloc_flags & ALLOC_NOFRAGMENT));
+	VM_WARN_ON_ONCE(order && no_partial_pageblock_steal(alloc_flags, order));
+
 	return __zone_watermark_ok_mt(z, order, mark, highest_zoneidx,
 				      alloc_flags & ~ALLOC_NOFRAGMENT,
 				      free_pages, MIGRATE_MOVABLE);
@@ -4219,6 +4240,7 @@ __alloc_pages_direct_compact(gfp_t gfp_mask, unsigned int order,
 		.zone = NULL,
 		.migratetype = ac->migratetype,
 		.order = order,
+		.alloc_flags = alloc_flags,
 		.page = NULL,
 	};
 	int compact_order = ac->reclaim_compact_order;
@@ -5309,18 +5331,19 @@ unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int preferred_nid,
 		goto failed;
 #endif
 
-	/* May set ALLOC_NOFRAGMENT, fragmentation will return 1 page. */
 	gfp &= gfp_allowed_mask;
 	gfp = current_gfp_context(gfp);
 	zonelist_iter_cookie = zonelist_iter_sample();
 	if (!prepare_alloc_pages(gfp, 0, preferred_nid, nodemask, &ac, &gfp, &alloc_flags))
 		goto out;
 
+	/* May set ALLOC_NOFRAGMENT, fragmentation will return 1 page. */
+	alloc_flags |= alloc_flags_nofragment(zonelist_zone(ac.preferred_zoneref), gfp);
+
 	/* Read once; see get_page_from_freelist(). */
 	preferred_zone = zonelist_zone(ac.preferred_zoneref);
 	if (!preferred_zone)
 		goto failed;
-
 	/* Find an allowed local zone that meets the low watermark. */
 	z = ac.preferred_zoneref;
 	for_next_zone_zonelist_nodemask(zone, z, ac.highest_zoneidx, ac.nodemask) {
@@ -5339,8 +5362,7 @@ unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int preferred_nid,
 		cond_accept_memory(zone, 0, alloc_flags);
 retry_this_zone:
 		mark = wmark_pages(zone, alloc_flags & ALLOC_WMARK_MASK) + nr_pages - nr_populated;
-		if (zone_watermark_fast(zone, 0,  mark,
-				zone_idx(preferred_zone),
+		if (zone_watermark_fast(zone, 0,  mark, ac.highest_zoneidx,
 				alloc_flags, gfp)) {
 			break;
 		}
@@ -5648,6 +5670,10 @@ static void ___free_pages(struct page *page, unsigned int order,
 	int head = PageHead(page);
 	/* get alloc tag in case the page is released by others */
 	struct alloc_tag *tag = pgalloc_tag_get(page);
+
+	/* uncharge before we drop reference, put_page() assumes order 0 */
+	if (order && !head && memcg_kmem_online() && PageMemcgKmem(page))
+		__memcg_kmem_uncharge_page(page, order);
 
 	if (put_page_testzero(page))
 		__free_frozen_pages(page, order, fpi_flags);
@@ -6419,19 +6445,33 @@ static void zone_set_pageset_high_and_batch(struct zone *zone, int cpu_online)
 					  new_batch);
 }
 
-void __meminit setup_zone_pageset(struct zone *zone)
+int __meminit setup_zone_pageset(struct zone *zone)
 {
+	struct per_cpu_zonestat __percpu *zonestats = NULL;
+	struct per_cpu_pages __percpu *pageset;
 	int cpu;
 
 	/* The zone has been populated before, see zone_pcp_reset(). */
 	if (zone->per_cpu_pageset != &boot_pageset)
-		return;
+		return 0;
 
 	/* Size may be 0 on !SMP && !NUMA */
-	if (sizeof(struct per_cpu_zonestat) > 0)
-		zone->per_cpu_zonestats = alloc_percpu(struct per_cpu_zonestat);
+	if (sizeof(struct per_cpu_zonestat) > 0) {
+		zonestats = alloc_percpu(struct per_cpu_zonestat);
+		if (!zonestats)
+			return -ENOMEM;
+	}
 
-	zone->per_cpu_pageset = alloc_percpu(struct per_cpu_pages);
+	pageset = alloc_percpu(struct per_cpu_pages);
+	if (!pageset) {
+		free_percpu(zonestats);
+		return -ENOMEM;
+	}
+
+	if (zonestats)
+		zone->per_cpu_zonestats = zonestats;
+	zone->per_cpu_pageset = pageset;
+
 	for_each_possible_cpu(cpu) {
 		struct per_cpu_pages *pcp;
 		struct per_cpu_zonestat *pzstats;
@@ -6442,6 +6482,7 @@ void __meminit setup_zone_pageset(struct zone *zone)
 	}
 
 	zone_set_pageset_high_and_batch(zone, 0);
+	return 0;
 }
 
 /*
@@ -6495,8 +6536,11 @@ void __init setup_per_cpu_pageset(void)
 	struct zone *zone;
 	int __maybe_unused cpu;
 
-	for_each_populated_zone(zone)
-		setup_zone_pageset(zone);
+	for_each_populated_zone(zone) {
+		if (setup_zone_pageset(zone))
+			panic("Failed to allocate pagesets for zone %s on node %d\n",
+			      zone->name, zone_to_nid(zone));
+	}
 
 #ifdef CONFIG_NUMA
 	/*
@@ -7677,12 +7721,12 @@ struct page *alloc_contig_frozen_pages_noprof(unsigned long nr_pages,
 	struct zoneref *z;
 	bool skip_hugetlb = true;
 	bool skipped_hugetlb = false;
+	enum zone_type highest_zoneidx = gfp_zone(current_gfp_context(gfp_mask));
 
 retry:
 	zonelist = node_zonelist(nid, gfp_mask);
 	zonelist_cookie = zonelist_iter_begin();
-	for_each_zone_zonelist_nodemask(zone, z, zonelist,
-					gfp_zone(gfp_mask), nodemask) {
+	for_each_zone_zonelist_nodemask(zone, z, zonelist, highest_zoneidx, nodemask) {
 		/* A rebuild may have shifted an ineligible zone into this slot. */
 		if (unlikely(check_retry_zonelist(zonelist_cookie)))
 			goto retry;

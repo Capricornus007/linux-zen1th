@@ -1509,10 +1509,11 @@ static bool swap_sync_discard(void)
 	spin_lock(&swap_lock);
 start_over:
 	plist_for_each_entry_safe(si, next, &swap_active_head, list) {
+		if (!(si->flags & SWP_PAGE_DISCARD))
+			continue;
 		spin_unlock(&swap_lock);
 		if (get_swap_device_info(si)) {
-			if (si->flags & SWP_PAGE_DISCARD)
-				ret = swap_do_scheduled_discard(si);
+			ret = swap_do_scheduled_discard(si);
 			put_swap_device(si);
 		}
 		if (ret)
@@ -1954,15 +1955,15 @@ void folio_put_swap(struct folio *folio, struct page *page)
  *   do_swap_page()
  *     ...				swapoff+swapon
  *     __swap_cache_alloc_folio()
- *       // check swap_map
+ *       // check swap table
  *     // verify PTE not changed
  *
- * In __swap_duplicate(), the swap_map need to be checked before
- * changing partly because the specified swap entry may be for another
- * swap device which has been swapoff.  And in do_swap_page(), after
- * the page is read from the swap device, the PTE is verified not
- * changed with the page table locked to check whether the swap device
- * has been swapoff or swapoff+swapon.
+ * In __swap_cache_add_check(), the swap table needs to be checked before
+ * adding a folio to the swap cache partly because the specified swap
+ * entry may be for another swap device which has been swapoff.  And in
+ * do_swap_page(), after the page is read from the swap device, the PTE
+ * is verified not changed with the page table locked to check whether
+ * the swap device has been swapoff or swapoff+swapon.
  */
 struct swap_info_struct *get_swap_device(swp_entry_t entry)
 {

@@ -668,13 +668,18 @@ static struct kernfs_node *__kernfs_new_node(struct kernfs_root *root,
 	if (!kn)
 		goto err_out1;
 
+	/* must be set before the idr publishes @kn to lookups by id */
+	atomic_set(&kn->active, KN_DEACTIVATED_BIAS);
+
 	idr_preload(GFP_KERNEL);
 	spin_lock(&root->kernfs_idr_lock);
 	ret = idr_alloc_cyclic(&root->ino_idr, kn, 1, 0, GFP_ATOMIC);
-	if (ret >= 0 && ret < root->last_id_lowbits)
-		root->id_highbits++;
+	if (ret >= 0) {
+		if (ret <= root->last_id_lowbits)
+			root->id_highbits++;
+		root->last_id_lowbits = ret;
+	}
 	id_highbits = root->id_highbits;
-	root->last_id_lowbits = ret;
 	spin_unlock(&root->kernfs_idr_lock);
 	idr_preload_end();
 	if (ret < 0)
@@ -683,7 +688,6 @@ static struct kernfs_node *__kernfs_new_node(struct kernfs_root *root,
 	kn->id = (u64)id_highbits << 32 | ret;
 
 	atomic_set(&kn->count, 1);
-	atomic_set(&kn->active, KN_DEACTIVATED_BIAS);
 	RB_CLEAR_NODE(&kn->rb);
 
 	rcu_assign_pointer(kn->name, name);
@@ -716,14 +720,16 @@ static struct kernfs_node *__kernfs_new_node(struct kernfs_root *root,
  err_out4:
 	RCU_INIT_POINTER(kn->__parent, NULL);
 	kernfs_put(parent);
-	if (kn->iattr) {
+	if (kn->iattr)
 		simple_xattrs_free(&root->xa_cache, &kn->iattr->xattrs, NULL);
-		kmem_cache_free(kernfs_iattrs_cache, kn->iattr);
-	}
  err_out3:
 	spin_lock(&root->kernfs_idr_lock);
 	idr_remove(&root->ino_idr, (u32)kernfs_ino(kn));
 	spin_unlock(&root->kernfs_idr_lock);
+	/* a lookup by id may still see @kn, this also frees @name and iattr */
+	call_rcu(&kn->rcu, kernfs_free_rcu);
+	return NULL;
+
  err_out2:
 	kmem_cache_free(kernfs_node_cache, kn);
  err_out1:
@@ -1471,13 +1477,20 @@ static void kernfs_activate_one(struct kernfs_node *kn)
 {
 	lockdep_assert_held_write(&kernfs_root(kn)->kernfs_rwsem);
 
-	kn->flags |= KERNFS_ACTIVATED;
+	/*
+	 * Before the first activation nothing can hold an active reference,
+	 * even on a hidden node.  A node that kernfs_show() shows again can
+	 * still hold one, taken back by kernfs_unbreak_active_protection().
+	 */
+	if (!(kn->flags & KERNFS_ACTIVATED)) {
+		WARN_ON_ONCE(atomic_read(&kn->active) != KN_DEACTIVATED_BIAS);
+		kn->flags |= KERNFS_ACTIVATED;
+	}
 
 	if (kernfs_active(kn) || (kn->flags & (KERNFS_HIDDEN | KERNFS_REMOVING)))
 		return;
 
 	WARN_ON_ONCE(rcu_access_pointer(kn->__parent) && RB_EMPTY_NODE(&kn->rb));
-	WARN_ON_ONCE(atomic_read(&kn->active) != KN_DEACTIVATED_BIAS);
 
 	atomic_sub(KN_DEACTIVATED_BIAS, &kn->active);
 }
@@ -1710,8 +1723,10 @@ void kernfs_unbreak_active_protection(struct kernfs_node *kn)
 	 * finishes and this temporary bump can't break anything.  If @kn
 	 * is alive, nothing changes.  If @kn is being deactivated, the
 	 * soon-to-follow put will either finish deactivation or restore
-	 * deactivated state.  If @kn is already removed, the temporary
-	 * bump is guaranteed to be gone before @kn is released.
+	 * deactivated state.  If kernfs_show() hides and shows @kn again
+	 * before the put, the put still drops the bump.  If @kn is already
+	 * removed, the temporary bump is guaranteed to be gone before @kn
+	 * is released.
 	 */
 	atomic_inc(&kn->active);
 	if (kernfs_lockdep(kn))
@@ -2014,6 +2029,19 @@ static struct kernfs_node *kernfs_dir_pos(const struct ns_common *ns,
 	return pos;
 }
 
+/* The next entry behind @pos that is active and in @ns. */
+static struct kernfs_node *kernfs_dir_next(const struct ns_common *ns,
+					   struct kernfs_node *pos)
+{
+	do {
+		struct rb_node *node = rb_next(&pos->rb);
+
+		pos = node ? rb_to_kn(node) : NULL;
+	} while (pos && (!kernfs_active(pos) ||
+			 kernfs_ns_id(pos->ns) != kernfs_ns_id(ns)));
+	return pos;
+}
+
 static struct kernfs_node *kernfs_dir_next_pos(const struct ns_common *ns,
 	struct kernfs_node *parent, loff_t hash, struct kernfs_node *pos,
 	const char *name)
@@ -2022,16 +2050,8 @@ static struct kernfs_node *kernfs_dir_next_pos(const struct ns_common *ns,
 
 	pos = kernfs_dir_pos(ns, parent, hash, pos, name, &resumed);
 	/* Step over @pos only if it survived; @name finds the spot if not. */
-	if (pos && resumed) {
-		do {
-			struct rb_node *node = rb_next(&pos->rb);
-			if (!node)
-				pos = NULL;
-			else
-				pos = rb_to_kn(node);
-		} while (pos && (!kernfs_active(pos) ||
-			kernfs_ns_id(pos->ns) != kernfs_ns_id(ns)));
-	}
+	if (pos && resumed)
+		pos = kernfs_dir_next(ns, pos);
 	return pos;
 }
 
@@ -2049,17 +2069,48 @@ static int kernfs_fop_readdir(struct file *file, struct dir_context *ctx)
 
 	/*
 	 * One buffer for the call, holding the name of the entry the listing
-	 * is on.  PATH_MAX: kernfs bounds no single name.
+	 * is on.  PATH_MAX: kernfs bounds no single name.  An actor that
+	 * doesn't sleep runs under kernfs_rwsem and has no use for it.
 	 */
-	name = kmalloc(PATH_MAX, GFP_KERNEL);
-	if (!name)
-		return -ENOMEM;
+	if (!ctx->atomic) {
+		name = kmalloc(PATH_MAX, GFP_KERNEL);
+		if (!name)
+			return -ENOMEM;
+	}
 
 	root = kernfs_root(parent);
 	down_read(&root->kernfs_rwsem);
 
 	if (kernfs_ns_enabled(parent))
 		ns = kernfs_info(dentry->d_sb)->ns;
+
+	/*
+	 * An actor that doesn't sleep is fine under kernfs_rwsem. Nothing
+	 * leaves the directory while it is held, so only the entry the
+	 * listing stops at has to be pinned.
+	 */
+	if (ctx->atomic) {
+		for (pos = kernfs_dir_pos(ns, parent, ctx->pos, pos, NULL, NULL);
+		     pos; pos = kernfs_dir_next(ns, pos)) {
+			const char *kn_name = kernfs_rcu_name(pos);
+			int len = strlen(kn_name);
+
+			/* As below, no caller can ask for a name like that. */
+			if (WARN_ON_ONCE(len >= PATH_MAX))
+				break;
+
+			ctx->pos = pos->hash;
+			if (dir_emit(ctx, kn_name, len, kernfs_ino(pos),
+				     fs_umode_to_dtype(pos->mode)))
+				continue;
+
+			kernfs_get(pos);
+			file->private_data = pos;
+			up_read(&root->kernfs_rwsem);
+			return 0;
+		}
+		goto out;
+	}
 
 	for (pos = kernfs_dir_pos(ns, parent, ctx->pos, pos, NULL, NULL);
 	     pos;
@@ -2090,13 +2141,16 @@ static int kernfs_fop_readdir(struct file *file, struct dir_context *ctx)
 			return 0;
 		down_read(&root->kernfs_rwsem);
 	}
+out:
 	up_read(&root->kernfs_rwsem);
 	file->private_data = NULL;
 	ctx->pos = INT_MAX;
+	ctx->eof = true;
 	return 0;
 }
 
 const struct file_operations kernfs_dir_fops = {
+	.fop_flags	= FOP_DIR_EOF,
 	.read		= generic_read_dir,
 	.iterate_shared	= kernfs_fop_readdir,
 	.release	= kernfs_dir_fop_release,

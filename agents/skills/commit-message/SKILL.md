@@ -25,6 +25,9 @@ Documentation/maintainer/modifying-patches.rst.
   bug report, a crash log, test results, or the list discussion found with
   `lei q` on lore.kernel.org. If the reason for the change is not known,
   return no message and say what is missing.
+- For a bug fix, describe the user-visible impact of the bug, as "Describe
+  your changes" asks. If the bug was never observed, or has no visible
+  effect, say so.
 - Take the Fixes and stable tags from the find-fixes and stable-tag skills.
   Add other tags only when they were supplied or given on the list. Never add
   a Signed-off-by.

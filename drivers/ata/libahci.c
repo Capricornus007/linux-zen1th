@@ -1194,7 +1194,7 @@ static ssize_t ahci_led_show(struct ata_port *ap, char *buf)
 
 	ata_for_each_link(link, ap, EDGE) {
 		emp = &pp->em_priv[link->pmp];
-		rc += sprintf(buf, "%lx\n", emp->led_state);
+		rc += sysfs_emit_at(buf, rc, "%lx\n", emp->led_state);
 	}
 	return rc;
 }
@@ -1717,10 +1717,9 @@ static enum ata_completion_errors ahci_qc_prep(struct ata_queued_cmd *qc)
 	cmd_tbl = pp->cmd_tbl + qc->hw_tag * AHCI_CMD_TBL_SZ;
 
 	ata_tf_to_fis(&qc->tf, qc->dev->link->pmp, 1, cmd_tbl);
-	if (is_atapi) {
-		memset(cmd_tbl + AHCI_CMD_TBL_CDB, 0, 32);
-		memcpy(cmd_tbl + AHCI_CMD_TBL_CDB, qc->cdb, qc->dev->cdb_len);
-	}
+	if (is_atapi)
+		memcpy_and_pad(cmd_tbl + AHCI_CMD_TBL_CDB, 32,
+			       qc->cdb, qc->dev->cdb_len, 0);
 
 	n_elem = 0;
 	if (qc->flags & ATA_QCFLAG_DMAMAP)

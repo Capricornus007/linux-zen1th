@@ -48,10 +48,10 @@ static efi_status_t efi_zboot_remap_image(const struct efi_image_info *image_inf
 asmlinkage efi_status_t __efiapi
 efi_zboot_entry(efi_handle_t handle, efi_system_table_t *systab)
 {
-	extern const u64 zboot_load_size;
 	static efi_guid_t loaded_image_guid = LOADED_IMAGE_PROTOCOL_GUID;
 	unsigned long image_base, payload_size, alloc_size;
 	char *cmdline_ptr __free(efi_pool) = NULL;
+	extern const u64 zboot_load_size;
 	efi_loaded_image_t *image;
 	efi_status_t status;
 

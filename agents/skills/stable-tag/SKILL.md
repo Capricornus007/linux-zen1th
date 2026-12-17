@@ -18,16 +18,21 @@ Judge a change by what it does, not by how its description labels it: a
 "cleanup" that releases a resource on an error path fixes a leak. In practice,
 the stable trees take:
 
+- Fixes for regressions, where something that worked for a user stopped
+  working.
 - Fixes for crashes, oopses, BUG and WARN splats, hangs, lockups, RCU stalls,
   deadlocks, data corruption and security issues.
 - Fixes for use-after-free, double free, NULL pointer dereferences,
   out-of-bounds accesses, integer overflows, uninitialized data, reference
   counting errors, and memory or resource leaks.
-- Fixes for races, including data races.
+- Fixes for Rust soundness issues.
+- Fixes for races. A data race, including one reported by KCSAN, counts when
+  it can make the system fail, for example with a crash or corruption. A
+  change that only marks an intentional data race does not.
 - Fixes for incorrect behavior, such as wrong results, wrong hardware
   programming, or endianness and type errors.
-- Fixes for problems reported by syzbot, other fuzzers, or the KASAN, KMSAN,
-  KCSAN and UBSAN sanitizers.
+- Fixes for problems reported by syzbot, other fuzzers, or the KASAN, KMSAN
+  and UBSAN sanitizers.
 - New device IDs and quirks for drivers that exist in the stable trees, device
   tree fixes, and device tree additions for hardware that existing drivers
   support.
@@ -50,8 +55,8 @@ Then work out which releases need the fix:
 - Determine the Fixes tags with the find-fixes skill first. A change with no
   introducing commit, such as a new device ID, a quirk or a build fix, or a
   bug older than the available history, affects every release that contains
-  the code it changes. Otherwise, if the Fixes tags are unresolved, so is the
-  stable decision.
+  the code it changes. Otherwise, if the find-fixes skill cannot determine the
+  Fixes tags, the stable decision cannot be made either.
 - For each Fixes tag, find the first release that contains the commit, not the
   release it was based on. If no release contains it, check whether the
   commit was itself backported to stable.

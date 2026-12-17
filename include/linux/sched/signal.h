@@ -268,7 +268,6 @@ struct signal_struct {
 #define SIGNAL_STOP_STOPPED	0x00000001 /* job control stop in effect */
 #define SIGNAL_STOP_CONTINUED	0x00000002 /* SIGCONT since WCONTINUED reap */
 #define SIGNAL_GROUP_EXIT	0x00000004 /* group exit in progress */
-#define SIGNAL_LANDLOCK_TSYNC	0x00000008 /* Landlock TSYNC in progress */
 /*
  * Pending notifications to parent.
  */
@@ -669,6 +668,11 @@ extern void flush_itimer_signals(void);
 
 extern bool current_is_single_threaded(void);
 
+static inline struct task_struct *next_thread(struct task_struct *p)
+{
+	return list_next_entry_circular_rcu(p, &p->signal->thread_head, thread_node);
+}
+
 /*
  * Without tasklist/siglock it is only rcu-safe if g can't exit/exec,
  * otherwise next_thread(t) will never reach g after list_del_rcu(g).
@@ -767,11 +771,6 @@ static inline struct task_struct *__next_thread(struct task_struct *p)
 					&p->thread_node,
 					struct task_struct,
 					thread_node);
-}
-
-static inline struct task_struct *next_thread(struct task_struct *p)
-{
-	return __next_thread(p) ?: p->group_leader;
 }
 
 static inline int thread_group_empty(struct task_struct *p)

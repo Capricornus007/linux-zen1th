@@ -20,6 +20,7 @@
 #include <linux/filelock.h>
 #include <linux/list.h>
 #include <linux/overflow.h>
+#include <linux/rmap.h>
 #include <linux/security.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
@@ -442,20 +443,40 @@ int ntfs_file_fsync(struct file *filp, loff_t start, loff_t end,
 	return ret;
 }
 
-static void ntfs_pagecache_extend(struct inode *vi, loff_t from, loff_t to)
+/*
+ * Prepare the folio that holds the end of file @vi had before its size is
+ * raised to @to: write-protect it in every shared mapping and zero it from
+ * the old end of file up to @to.  Bytes stored there through a mapping are
+ * not file data and must not become file data when the size goes up; those
+ * past @to stay past the end of file.  The caller holds the
+ * invalidate lock exclusively until the new size is set, and for a write
+ * the initialized size too, so a store after this call goes through
+ * ->page_mkwrite() and waits.
+ */
+void ntfs_pagecache_zero_eof(struct inode *vi, loff_t to)
 {
-	pagecache_isize_extended(vi, from, to);
+	loff_t size = i_size_read(vi);
+	struct folio *folio;
+	size_t offset, end;
 
-	/*
-	 * NTFS initialized_size is byte-granular, so a partial old-EOF page
-	 * must stay write-protected until page_mkwrite() updates it. The
-	 * generic helper skips this when the block size is at least a page,
-	 * the extension ends before the rounded block boundary, or that
-	 * boundary is page-aligned.
-	 */
-	if (from < to && from & (PAGE_SIZE - 1))
-		unmap_mapping_range(vi->i_mapping, round_down(from, PAGE_SIZE),
-				    PAGE_SIZE, 0);
+	lockdep_assert_held_write(&vi->i_mapping->invalidate_lock);
+
+	folio = filemap_lock_folio(vi->i_mapping, size >> PAGE_SHIFT);
+	if (IS_ERR(folio))
+		return;
+
+	offset = offset_in_folio(folio, size);
+	if (offset) {
+		/* See folio_clear_dirty_for_io() for the folio_mark_dirty(). */
+		if (folio_mkclean(folio))
+			folio_mark_dirty(folio);
+		folio_wait_stable(folio);
+		end = min_t(loff_t, to - folio_pos(folio), folio_size(folio));
+		if (end > offset)
+			folio_zero_segment(folio, offset, end);
+	}
+	folio_unlock(folio);
+	folio_put(folio);
 }
 
 int ntfs_setattr_size(struct inode *vi, struct iattr *attr)
@@ -508,8 +529,8 @@ int ntfs_setattr_size(struct inode *vi, struct iattr *attr)
 
 	if (attr->ia_size > old_size) {
 		truncate_pagecache(vi, old_size);
+		ntfs_pagecache_zero_eof(vi, attr->ia_size);
 		i_size_write(vi, attr->ia_size);
-		ntfs_pagecache_extend(vi, old_size, attr->ia_size);
 	} else {
 		truncate_setsize(vi, attr->ia_size);
 	}
@@ -525,7 +546,12 @@ int ntfs_setattr_size(struct inode *vi, struct iattr *attr)
 		err = ntfs_truncate_vfs(vi, attr->ia_size, old_size);
 	}
 	if (err) {
-		i_size_write(vi, old_size);
+		/*
+		 * A shrink writes the new size before it frees the clusters
+		 * past it, so a failure can come after the size changed.
+		 * Stay on the durable size, as ntfs_write_rollback() does.
+		 */
+		i_size_write(vi, ni->data_size);
 		goto out_unlock_mapping;
 	}
 
@@ -809,9 +835,7 @@ static ssize_t ntfs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 		 */
 		inode_dio_wait(file_inode(iocb->ki_filp));
 
-		written = iomap_file_buffered_write(iocb, from,
-				ntfs_write_iomap_next, &ntfs_iomap_folio_ops,
-				NULL);
+		written = ntfs_file_buffered_write(iocb, from);
 		if (written < 0) {
 			ret = written;
 			goto out;
@@ -1139,14 +1163,25 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	    old_alloc_size > round_up(old_data_size, vol->cluster_size))
 		old_alloc_size = ntfs_allocated_end_on_disk(ni);
 
+	/*
+	 * Zero what lies past the old end of file and set both sizes under
+	 * the invalidate lock, which ->page_mkwrite() also takes, so that a
+	 * store through a shared mapping sees either the old sizes or the new
+	 * ones with the gap already zeroed.  Drop the lock before the copy,
+	 * whose source may be a mapping of this file.
+	 */
 	if (end > old_data_size) {
+		filemap_invalidate_lock(vi->i_mapping);
+		ntfs_pagecache_zero_eof(vi, end);
 		ret = ntfs_expand_for_write(ni, end);
+		if (!ret && NInoNonResident(ni) && !NInoCompressed(ni) &&
+		    end > old_init_size)
+			ret = __ntfs_extend_initialized_size(vi, pos, end);
+		filemap_invalidate_unlock(vi->i_mapping);
 		if (ret < 0)
 			goto out;
-	}
-
-	if (NInoNonResident(ni) && !NInoCompressed(ni) &&
-	    end > old_init_size) {
+	} else if (NInoNonResident(ni) && !NInoCompressed(ni) &&
+		   end > old_init_size) {
 		ret = ntfs_extend_initialized_size(vi, pos, end);
 		if (ret < 0)
 			goto out;
@@ -1171,8 +1206,7 @@ ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 		ret = ntfs_dio_write_iter(iocb, from, end > old_init_size ?
 					  IOMAP_DIO_FORCE_WAIT : 0);
 	else
-		ret = iomap_file_buffered_write(iocb, from, ntfs_write_iomap_next,
-				&ntfs_iomap_folio_ops, NULL);
+		ret = ntfs_file_buffered_write(iocb, from);
 out:
 	if (ret < count && ret != -EIOCBQUEUED)
 		ntfs_write_rollback(iocb, ret, pos, end, old_init_size,
@@ -1479,6 +1513,8 @@ static int ntfs_allocate_range(struct ntfs_inode *ni, int mode, loff_t offset,
 		goto out;
 	}
 
+	if (!(mode & FALLOC_FL_KEEP_SIZE) && new_size > old_size)
+		ntfs_pagecache_zero_eof(vi, new_size);
 	err = ntfs_attr_fallocate(ni, offset, len,
 			mode & FALLOC_FL_KEEP_SIZE ? true : false);
 
@@ -1751,10 +1787,8 @@ long ntfs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 out:
 	if (!err && mode == 0 && NInoNonResident(ni)) {
 		new_size = i_size_read(vi);
-		if (new_size > old_size) {
+		if (new_size > old_size)
 			truncate_pagecache(vi, old_size);
-			ntfs_pagecache_extend(vi, old_size, new_size);
-		}
 	}
 
 	filemap_invalidate_unlock(vi->i_mapping);

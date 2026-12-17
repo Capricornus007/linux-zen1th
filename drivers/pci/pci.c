@@ -521,8 +521,7 @@ u16 pci_find_next_ext_capability(struct pci_dev *dev, u16 start, int cap)
 	if (dev->cfg_size <= PCI_CFG_SPACE_SIZE)
 		return 0;
 
-	return PCI_FIND_NEXT_EXT_CAP(pci_bus_read_config, start, cap,
-				     NULL, dev->bus, dev->devfn);
+	return PCI_FIND_NEXT_EXT_CAP(pci_read_config, start, cap, NULL, dev);
 }
 EXPORT_SYMBOL_GPL(pci_find_next_ext_capability);
 
@@ -834,30 +833,9 @@ const char *pci_resource_name(struct pci_dev *dev, unsigned int i)
 		"bridge window",	/* "mem" included in %pR */
 		"bridge window",	/* "mem pref" included in %pR */
 	};
-	static const char * const cardbus_name[] = {
-		"BAR 1",
-		"unknown",
-		"unknown",
-		"unknown",
-		"unknown",
-		"unknown",
-#ifdef CONFIG_PCI_IOV
-		"unknown",
-		"unknown",
-		"unknown",
-		"unknown",
-		"unknown",
-		"unknown",
-#endif
-		"CardBus bridge window 0",	/* I/O */
-		"CardBus bridge window 1",	/* I/O */
-		"CardBus bridge window 0",	/* mem */
-		"CardBus bridge window 1",	/* mem */
-	};
 
-	if (dev->hdr_type == PCI_HEADER_TYPE_CARDBUS &&
-	    i < ARRAY_SIZE(cardbus_name))
-		return cardbus_name[i];
+	if (pci_is_cardbus_bridge(dev))
+		return pci_cardbus_resource_name(i);
 
 	if (i < ARRAY_SIZE(bar_name))
 		return bar_name[i];
@@ -2493,6 +2471,9 @@ bool pci_check_pme_status(struct pci_dev *dev)
 
 	pmcsr_pos = dev->pm_cap + PCI_PM_CTRL;
 	pci_read_config_word(dev, pmcsr_pos, &pmcsr);
+	if (PCI_POSSIBLE_ERROR(pmcsr))
+		return false;
+
 	if (!(pmcsr & PCI_PM_CTRL_PME_STATUS))
 		return false;
 
@@ -3151,7 +3132,7 @@ bool pci_suspend_retains_context(struct pci_dev *pdev)
 }
 EXPORT_SYMBOL_GPL(pci_suspend_retains_context);
 
-static const struct dmi_system_id bridge_d3_blacklist[] = {
+static const struct dmi_system_id bridge_d3_denylist[] = {
 #ifdef CONFIG_X86
 	{
 		/*
@@ -3247,7 +3228,7 @@ bool pci_bridge_d3_possible(struct pci_dev *bridge)
 		if (IS_ENABLED(CONFIG_X86) && bridge->is_pciehp)
 			return false;
 
-		if (dmi_check_system(bridge_d3_blacklist))
+		if (dmi_check_system(bridge_d3_denylist))
 			return false;
 
 		/*
@@ -6162,6 +6143,30 @@ int pcie_get_readrq(struct pci_dev *dev)
 }
 EXPORT_SYMBOL(pcie_get_readrq);
 
+/*
+ * Return true if the MPS of @dev is smaller than that of any bridge above it.
+ * That bridge may then forward TLPs that are too large for @dev, or for a
+ * Switch between them. This happens when pci_configure_mps() can't lower a
+ * hierarchy that is in use.
+ */
+bool pcie_mps_smaller_than_upstream(struct pci_dev *dev)
+{
+	struct pci_dev *bridge;
+	int mps;
+
+	/* MPS and MRRS are of type 'RsvdP' for VFs */
+	if (!pci_is_pcie(dev) || dev->is_virtfn)
+		return false;
+
+	mps = pcie_get_mps(dev);
+	for (bridge = pci_upstream_bridge(dev); bridge && pci_is_pcie(bridge);
+	     bridge = pci_upstream_bridge(bridge))
+		if (pcie_get_mps(bridge) > mps)
+			return true;
+
+	return false;
+}
+
 /**
  * pcie_set_readrq - set PCI Express maximum memory read request
  * @dev: PCI device to query
@@ -6183,9 +6188,14 @@ int pcie_set_readrq(struct pci_dev *dev, int rq)
 	/*
 	 * If using the "performance" PCIe config, we clamp the read rq
 	 * size to the max packet size to keep the host bridge from
-	 * generating requests larger than we can cope with.
+	 * generating requests larger than we can cope with. Do the same
+	 * with the default config for a device whose MPS is smaller than
+	 * that of a bridge above it, so it never receives a Completion
+	 * larger than its MPS.
 	 */
-	if (pcie_bus_config == PCIE_BUS_PERFORMANCE) {
+	if (pcie_bus_config == PCIE_BUS_PERFORMANCE ||
+	    (pcie_bus_config == PCIE_BUS_DEFAULT &&
+	     pcie_mps_smaller_than_upstream(dev))) {
 		int mps = pcie_get_mps(dev);
 
 		if (mps < rq)
@@ -6208,8 +6218,12 @@ int pcie_set_readrq(struct pci_dev *dev, int rq)
 
 	ret = pcie_capability_clear_and_set_word(dev, PCI_EXP_DEVCTL,
 						  PCI_EXP_DEVCTL_READRQ, v);
+	if (ret)
+		return pcibios_err_to_errno(ret);
 
-	return pcibios_err_to_errno(ret);
+	pcie_update_saved_devctl(dev, PCI_EXP_DEVCTL_READRQ, v);
+
+	return 0;
 }
 EXPORT_SYMBOL(pcie_set_readrq);
 
@@ -6261,11 +6275,6 @@ int pcie_set_mps(struct pci_dev *dev, int mps)
 }
 EXPORT_SYMBOL(pcie_set_mps);
 
-static enum pci_bus_speed to_pcie_link_speed(u16 lnksta)
-{
-	return pcie_link_speed[FIELD_GET(PCI_EXP_LNKSTA_CLS, lnksta)];
-}
-
 /**
  * pcie_link_bandwidth_mbps - get the current bandwidth of a single PCIe link
  * @pdev: PCI device to query
@@ -6277,14 +6286,15 @@ static enum pci_bus_speed to_pcie_link_speed(u16 lnksta)
  */
 int pcie_link_bandwidth_mbps(struct pci_dev *pdev)
 {
-	u16 lnksta;
+	u16 lnksta, lnksta_cls;
 	int speed, err;
 
 	err = pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &lnksta);
 	if (err)
 		return pcibios_err_to_errno(err);
 
-	speed = pcie_dev_speed_mbps(to_pcie_link_speed(lnksta));
+	lnksta_cls = FIELD_GET(PCI_EXP_LNKSTA_CLS, lnksta);
+	speed = pcie_dev_speed_mbps(pcie_get_link_speed(lnksta_cls));
 	if (speed < 0)
 		return speed;
 
@@ -6310,7 +6320,7 @@ u32 pcie_bandwidth_available(struct pci_dev *dev, struct pci_dev **limiting_dev,
 			     enum pci_bus_speed *speed,
 			     enum pcie_link_width *width)
 {
-	u16 lnksta;
+	u16 lnksta, lnksta_cls;
 	enum pci_bus_speed next_speed;
 	enum pcie_link_width next_width;
 	u32 bw, next_bw;
@@ -6325,7 +6335,8 @@ u32 pcie_bandwidth_available(struct pci_dev *dev, struct pci_dev **limiting_dev,
 	while (dev) {
 		pcie_capability_read_word(dev, PCI_EXP_LNKSTA, &lnksta);
 
-		next_speed = to_pcie_link_speed(lnksta);
+		lnksta_cls = FIELD_GET(PCI_EXP_LNKSTA_CLS, lnksta);
+		next_speed = pcie_get_link_speed(lnksta_cls);
 		next_width = FIELD_GET(PCI_EXP_LNKSTA_NLW, lnksta);
 
 		next_bw = next_width * PCIE_SPEED2MBS_ENC(next_speed);
@@ -6743,8 +6754,8 @@ static DEFINE_SPINLOCK(resource_alignment_lock);
  * RETURNS: Resource alignment if it is specified.
  *          Zero if it is not specified.
  */
-static resource_size_t pci_specified_resource_alignment(struct pci_dev *dev,
-							bool *resize)
+resource_size_t pci_specified_resource_alignment(struct pci_dev *dev,
+						 bool *resize)
 {
 	unsigned int align_order;
 	resource_size_t align = pcibios_default_alignment();

@@ -28,6 +28,11 @@ Also inspect existing KUnit tests in the target subsystem (e.g., `*-test.c` or
 `tests/*_kunit.c`) to follow established local conventions for file naming,
 symbol visibility, Kconfig, and Makefile integration.
 
+KUnit tests kernel code. The unit tests for kernel-doc are Python `unittest`
+tests in `tools/unittests/`, run with `make testdocs` or
+`tools/unittests/run.py`. When the code under test is kernel-doc, add the
+tests there and follow the existing ones.
+
 ---
 
 ## 1. Core Unit Testing Principles
@@ -220,7 +225,7 @@ documentation):
   immediately after acquisition using `kunit_add_action_or_reset()`:
 
   ```c
-  KUNIT_DEFINE_ACTION_WRAPPER(my_resource_cleanup, my_resource_cleanup_wrapper,
+  KUNIT_DEFINE_ACTION_WRAPPER(my_resource_cleanup_wrapper, my_resource_cleanup,
                               struct my_resource *);
   ...
   ret = kunit_add_action_or_reset(test, my_resource_cleanup_wrapper, res);

@@ -509,21 +509,23 @@ static inline bool tb_port_link_is_up(struct tb_port *port)
  * @port: Port to wait
  * @wait_if_unplugged: Wait also when port is unplugged
  *
- * Wait up to 1 second for a port to reach state TB_PORT_UP. If
+ * Wait up to 2 seconds for a port to reach state TB_PORT_UP. If
  * wait_if_unplugged is set then we also wait if the port is in state
  * TB_PORT_UNPLUGGED (it takes a while for the device to be registered after
- * switch resume). Otherwise we only wait if a device is registered but the link
- * has not yet been established.
+ * router resume, Wait at most 400 ms for link to start connecting,
+ * if timeout, means the device is disconnected). Otherwise we only wait
+ * if a device is registered but the link has not yet been established.
  *
  * Return:
  * * %0 - If the port is not connected or failed to reach
- *   state %TB_PORT_UP within one second.
+ *   state %TB_PORT_UP within two seconds.
  * * %1 - If the port is connected and in state %TB_PORT_UP.
  * * Negative errno - An error occurred.
  */
 int tb_wait_for_port(struct tb_port *port, bool wait_if_unplugged)
 {
-	int retries = 10;
+	int unplugged_retries = 4;
+	int retries = 20;
 	int state;
 	if (!port->cap_phy) {
 		tb_port_WARN(port, "does not have PHY\n");
@@ -542,7 +544,7 @@ int tb_wait_for_port(struct tb_port *port, bool wait_if_unplugged)
 			return 0;
 
 		case TB_PORT_UNPLUGGED:
-			if (wait_if_unplugged) {
+			if (wait_if_unplugged && unplugged_retries--) {
 				/* used during resume */
 				tb_port_dbg(port,
 					    "is unplugged (state: 7), retrying...\n");
@@ -1548,29 +1550,6 @@ int tb_dp_port_hpd_is_active(struct tb_port *port)
 		return ret;
 
 	return !!(data & ADP_DP_CS_2_HPD);
-}
-
-/**
- * tb_dp_port_hpd_clear() - Clear HPD from DP IN port
- * @port: Port to clear HPD
- *
- * If the DP IN port has HPD set, this function can be used to clear it.
- *
- * Return: %0 on success, negative errno otherwise.
- */
-int tb_dp_port_hpd_clear(struct tb_port *port)
-{
-	u32 data;
-	int ret;
-
-	ret = tb_port_read(port, &data, TB_CFG_PORT,
-			   port->cap_adap + ADP_DP_CS_3, 1);
-	if (ret)
-		return ret;
-
-	data |= ADP_DP_CS_3_HPDC;
-	return tb_port_write(port, &data, TB_CFG_PORT,
-			     port->cap_adap + ADP_DP_CS_3, 1);
 }
 
 /**
@@ -2873,10 +2852,18 @@ static int tb_switch_set_uuid(struct tb_switch *sw)
 		return 0;
 
 	if (tb_switch_is_usb4(sw)) {
-		ret = usb4_switch_read_uid(sw, &sw->uid);
-		if (ret)
-			return ret;
-		uid = true;
+		if (!tb_route(sw) && !tb_switch_is_icm(sw)) {
+			/*
+			 * The USB4 spec requires unique UUID so we
+			 * generate random one here.
+			 */
+			generate_random_uuid((u8 *)uuid);
+		} else {
+			ret = usb4_switch_read_uid(sw, &sw->uid);
+			if (ret)
+				return ret;
+			uid = true;
+		}
 	} else {
 		/*
 		 * The newer controllers include fused UUID as part of

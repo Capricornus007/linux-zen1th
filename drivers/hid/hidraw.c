@@ -27,37 +27,11 @@
 #include <linux/mutex.h>
 #include <linux/sched/signal.h>
 #include <linux/string.h>
+#include <linux/hidraw.h>
+#include <linux/uio.h>
 #include <uapi/linux/hidraw.h>
 
 #include "hidraw.h"
-
-struct hidraw {
-	unsigned int minor;
-	int exist;
-	int open;
-	wait_queue_head_t wait;
-	struct hid_device *hid;
-	struct device *dev;
-	spinlock_t list_lock;
-	struct list_head list;
-	struct rcu_head rcu;
-};
-
-struct hidraw_report {
-	__u8 *value;
-	int len;
-};
-
-struct hidraw_list {
-	struct hidraw_report buffer[HIDRAW_BUFFER_SIZE];
-	int head;
-	int tail;
-	struct fasync_struct *fasync;
-	struct hidraw *hidraw;
-	struct list_head node;
-	struct mutex read_mutex;
-	bool revoked;
-};
 
 static int hidraw_major;
 static struct cdev hidraw_cdev;
@@ -72,18 +46,29 @@ static inline bool hidraw_is_revoked(struct hidraw_list *list)
 	return list->revoked;
 }
 
-static ssize_t hidraw_read(struct file *file, char __user *buffer, size_t count, loff_t *ppos)
+static ssize_t hidraw_read_report(struct kiocb *iocb, struct iov_iter *to)
 {
+	struct file *file = iocb->ki_filp;
 	struct hidraw_list *list = file->private_data;
+	bool nonblock = file->f_flags & O_NONBLOCK ||
+			iocb->ki_flags & IOCB_NOWAIT;
+	size_t count = iov_iter_count(to);
 	int ret = 0, len;
 	DECLARE_WAITQUEUE(wait, current);
 
 	if (hidraw_is_revoked(list))
 		return -ENODEV;
+	if (!count)
+		return 0;
 
 	mutex_lock(&list->read_mutex);
 
 	while (ret == 0) {
+		/* nothing to wait for, so no signal check either */
+		if (list->head == list->tail && nonblock) {
+			ret = list->hidraw->exist ? -EAGAIN : -EIO;
+			goto out;
+		}
 		if (list->head == list->tail) {
 			add_wait_queue(&list->hidraw->wait, &wait);
 			set_current_state(TASK_INTERRUPTIBLE);
@@ -97,11 +82,6 @@ static ssize_t hidraw_read(struct file *file, char __user *buffer, size_t count,
 					ret = -EIO;
 					break;
 				}
-				if (file->f_flags & O_NONBLOCK) {
-					ret = -EAGAIN;
-					break;
-				}
-
 				/* allow O_NONBLOCK to work well from other threads */
 				mutex_unlock(&list->read_mutex);
 				schedule();
@@ -120,7 +100,7 @@ static ssize_t hidraw_read(struct file *file, char __user *buffer, size_t count,
 			count : list->buffer[list->tail].len;
 
 		if (list->buffer[list->tail].value) {
-			if (copy_to_user(buffer, list->buffer[list->tail].value, len)) {
+			if (copy_to_iter(list->buffer[list->tail].value, len, to) != len) {
 				ret = -EFAULT;
 				goto out;
 			}
@@ -133,6 +113,44 @@ static ssize_t hidraw_read(struct file *file, char __user *buffer, size_t count,
 	}
 out:
 	mutex_unlock(&list->read_mutex);
+	return ret;
+}
+
+/*
+ * One report is returned per read(), and per segment for readv() as the VFS
+ * calls ->read() once per segment. Do the same here. Once data has been
+ * returned, don't block waiting for further reports; return what we have.
+ */
+static ssize_t hidraw_read(struct kiocb *iocb, struct iov_iter *to)
+{
+	int saved_flags = iocb->ki_flags;
+	ssize_t ret = 0;
+
+	/* only an iovec has segments set by the caller */
+	if (!iter_is_iovec(to) && !iov_iter_is_kvec(to))
+		return hidraw_read_report(iocb, to);
+
+	do {
+		size_t len = iov_iter_single_seg_count(to);
+		struct iov_iter seg = *to;
+		ssize_t nr;
+
+		iov_iter_truncate(&seg, len);
+		nr = hidraw_read_report(iocb, &seg);
+		if (nr < 0) {
+			if (!ret)
+				ret = nr;
+			break;
+		}
+		ret += nr;
+		iov_iter_advance(to, nr);
+		if (nr != len)
+			break;
+		/* never sleep for the remaining segments */
+		iocb->ki_flags |= IOCB_NOWAIT;
+	} while (iov_iter_count(to));
+
+	iocb->ki_flags = saved_flags;
 	return ret;
 }
 
@@ -348,6 +366,7 @@ static int hidraw_open(struct inode *inode, struct file *file)
 	list_add_tail(&list->node, &hidraw_table[minor]->list);
 	spin_unlock_irqrestore(&hidraw_table[minor]->list_lock, flags);
 	file->private_data = list;
+	file->f_mode |= FMODE_NOWAIT;
 out_unlock:
 	up_write(&minors_rwsem);
 out:
@@ -585,7 +604,7 @@ out:
 
 static const struct file_operations hidraw_ops = {
 	.owner =        THIS_MODULE,
-	.read =         hidraw_read,
+	.read_iter =    hidraw_read,
 	.write =        hidraw_write,
 	.poll =         hidraw_poll,
 	.open =         hidraw_open,

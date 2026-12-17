@@ -166,7 +166,7 @@
 #define __success		__test_tag("test_expect_success")
 #define __description(desc)	__test_tag("test_description=" desc)
 #define __skip(reason)		__test_tag("test_skip=" reason)
-#ifdef __BPF_FEATURE_ADDR_SPACE_CAST
+#if defined(__BPF_FEATURE_ADDR_SPACE_CAST) || defined(__BPF_FEATURE_ARENA)
 #define __skip_without_arena
 #else
 #define __skip_without_arena	__skip("compiler does not support the arena address space")
@@ -258,23 +258,21 @@
 #endif
 
 /* How many arguments are passed to function in register */
-#if defined(__TARGET_ARCH_x86) || defined(__x86_64__)
+#if defined(__TARGET_ARCH_x86)
 #define FUNC_REG_ARG_CNT 6
-#elif defined(__i386__)
-#define FUNC_REG_ARG_CNT 3
-#elif defined(__TARGET_ARCH_s390) || defined(__s390x__)
+#elif defined(__TARGET_ARCH_s390)
 #define FUNC_REG_ARG_CNT 5
-#elif defined(__TARGET_ARCH_arm) || defined(__arm__)
+#elif defined(__TARGET_ARCH_arm)
 #define FUNC_REG_ARG_CNT 4
-#elif defined(__TARGET_ARCH_arm64) || defined(__aarch64__)
+#elif defined(__TARGET_ARCH_arm64)
 #define FUNC_REG_ARG_CNT 8
-#elif defined(__TARGET_ARCH_mips) || defined(__mips__)
+#elif defined(__TARGET_ARCH_mips)
 #define FUNC_REG_ARG_CNT 8
-#elif defined(__TARGET_ARCH_powerpc) || defined(__powerpc__) || defined(__powerpc64__)
+#elif defined(__TARGET_ARCH_powerpc)
 #define FUNC_REG_ARG_CNT 8
-#elif defined(__TARGET_ARCH_sparc) || defined(__sparc__)
+#elif defined(__TARGET_ARCH_sparc)
 #define FUNC_REG_ARG_CNT 6
-#elif defined(__TARGET_ARCH_riscv) || defined(__riscv__)
+#elif defined(__TARGET_ARCH_riscv)
 #define FUNC_REG_ARG_CNT 8
 #elif defined(__TARGET_ARCH_loongarch)
 #define FUNC_REG_ARG_CNT 8

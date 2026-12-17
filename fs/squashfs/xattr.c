@@ -37,7 +37,7 @@ ssize_t squashfs_listxattr(struct dentry *d, char *buffer,
 	int err;
 
 	/* check that the file has xattrs */
-	if (squashfs_i(inode)->xattr == SQUASHFS_INVALID_BLK)
+	if (!squashfs_i(inode)->has_xattr)
 		return 0;
 
 	count = squashfs_i(inode)->xattr_count;
@@ -122,7 +122,7 @@ static int squashfs_xattr_get(struct inode *inode, int name_index,
 	char *target;
 
 	/* check that the file has xattrs */
-	if (squashfs_i(inode)->xattr == SQUASHFS_INVALID_BLK)
+	if (!squashfs_i(inode)->has_xattr)
 		return -ENODATA;
 
 	count = squashfs_i(inode)->xattr_count;

@@ -64,7 +64,14 @@ static inline uint64_t amdgpu_trap_tba_vaddr(struct amdgpu_device *adev)
 	return addr;
 }
 
-static inline bool amdgpu_trap_is_supported(struct amdgpu_device *adev)
+void amdgpu_trap_get_l1_addr(struct amdgpu_device *adev,
+			     u64 *tba_addr, u64 *tma_addr)
+{
+	*tba_addr = amdgpu_trap_tba_vaddr(adev);
+	*tma_addr = *tba_addr + AMDGPU_TRAP_TMA_OFFSET;
+}
+
+bool amdgpu_trap_is_supported(struct amdgpu_device *adev)
 {
 	u32 gc_ver = amdgpu_ip_version(adev, GC_HWIP, 0);
 
@@ -696,6 +703,8 @@ int amdgpu_trap_vm_set_l2_trap(struct amdgpu_device *adev,
 		goto out_unreserve;
 
 	r = amdgpu_trap_update_l2_handler(trap_obj, tba_va, tma_va);
+	if (!r)
+		trap_obj->l2_trap = true;
 
 out_unreserve:
 	amdgpu_bo_unreserve(vm->root.bo);
@@ -729,6 +738,8 @@ int amdgpu_trap_vm_clear_l2_trap(struct amdgpu_device *adev,
 	}
 
 	r = amdgpu_trap_clear_l2_handler(vm, trap_obj);
+	if (!r)
+		trap_obj->l2_trap = false;
 
 out_unreserve:
 	amdgpu_bo_unreserve(vm->root.bo);

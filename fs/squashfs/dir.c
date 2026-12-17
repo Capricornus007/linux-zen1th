@@ -83,7 +83,7 @@ static unsigned int get_dir_index_using_offset(struct super_block *sb,
 		size = le32_to_cpu(dir_index.size);
 		if (size > SQUASHFS_DISK_NAME_LEN)
 			break;
-		++ size;
+		++size;
 
 		/* The stored index should not be larger than max_index */
 		index = le32_to_cpu(dir_index.index);
@@ -233,7 +233,7 @@ static int squashfs_readdir(struct file *file, struct dir_context *ctx)
 			if (size > SQUASHFS_DISK_NAME_LEN)
 				goto failed_read;
 
-			if (!squashfs_dir_space(inode, length, ++ size))
+			if (!squashfs_dir_space(inode, length, ++size))
 				goto failed_read;
 
 			err = squashfs_read_metadata(inode->i_sb, dire->name,

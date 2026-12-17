@@ -78,12 +78,12 @@ struct squashfs_sb_info {
 	u64					directory_table;
 	u64					directory_table_end;
 	u64					fragment_table;
-	u64					fragment_table_start;
+	u64					fragment_blocks_start;
 	u64					xattr_table;
 	u64					lookup_table;
-	u64					lookup_table_start;
+	u64					lookup_blocks_start;
 	u64					xattr_id_table;
-	u64					xattr_id_table_start;
+	u64					xattr_id_blocks_start;
 	unsigned int				block_size;
 	unsigned short				block_log;
 	long long				bytes_used;

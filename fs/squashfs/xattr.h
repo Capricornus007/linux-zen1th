@@ -13,7 +13,7 @@ extern int squashfs_read_xattr_id_table(struct super_block *, u64,
 		u64 *, unsigned int *);
 extern int squashfs_xattr_lookup(struct super_block *, unsigned int,
 		unsigned int *, unsigned int *, unsigned long long *);
-extern s64 squashfs_xattr_lookup_start(struct super_block *sb, u32 index);
+extern s64 squashfs_get_xattr_id_block(struct super_block *sb, u32 index);
 #else
 static inline int squashfs_read_xattr_id_table(struct super_block *sb,
 		u64 start, u64 *xattr_table_start, unsigned int *xattr_ids)
@@ -38,7 +38,7 @@ static inline int squashfs_xattr_lookup(struct super_block *sb,
 	return 0;
 }
 
-static inline s64 squashfs_xattr_lookup_start(struct super_block *sb, u32 index)
+static inline s64 squashfs_get_xattr_id_block(struct super_block *sb, u32 index)
 {
 	return 0;
 }

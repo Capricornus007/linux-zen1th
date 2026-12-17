@@ -78,6 +78,8 @@ mes_userq_create_wptr_mapping(struct amdgpu_device *adev,
 		ret = -EINVAL;
 		goto fail_map;
 	}
+	queue->wptr_offset = wptr - (wptr_mapping->start << AMDGPU_GPU_PAGE_SHIFT);
+	queue->wptr_offset += wptr_mapping->offset;
 	/* Keep WPTR BO under eviction-fence control instead of pinning. */
 	ret = amdgpu_evf_mgr_attach_fence(&uq_mgr_to_fpriv(uq_mgr)->evf_mgr, wptr_obj->obj);
 	if (ret) {
@@ -91,7 +93,7 @@ mes_userq_create_wptr_mapping(struct amdgpu_device *adev,
 		goto fail_map;
 	}
 
-	queue->wptr_obj.gpu_addr = amdgpu_bo_gpu_offset(wptr_obj->obj);
+	queue->wptr_obj.gpu_addr = amdgpu_bo_gpu_offset(wptr_obj->obj) + queue->wptr_offset;
 
 	drm_exec_fini(&exec);
 	return 0;
@@ -153,10 +155,16 @@ static int mes_userq_map(struct amdgpu_usermode_queue *queue)
 	queue_input.page_table_base_addr = amdgpu_gmc_pd_addr(queue->vm->root.bo);
 	queue_input.wptr_mc_addr = queue->wptr_obj.gpu_addr;
 
-	if (fpriv->trap_obj) {
-		queue_input.tba_addr = fpriv->trap_obj->tba_gpu_va_addr;
-		queue_input.tma_addr = fpriv->trap_obj->tma_gpu_va_addr;
-		queue_input.trap_en = !amdgpu_trap_has_dbg_wa(adev);
+	if (fpriv->vm.trap_obj) {
+		queue_input.tba_addr = fpriv->vm.trap_obj->tba_gpu_va_addr;
+		queue_input.tma_addr = fpriv->vm.trap_obj->tma_gpu_va_addr;
+		/*
+		 * Only the queues restricted to the CUs that can enter the
+		 * trap handler get traps enabled with the workaround.
+		 */
+		queue_input.trap_en = !amdgpu_trap_has_dbg_wa(adev) ||
+			(userq_props->cu_flags &
+			 AMDGPU_UPDATE_FLAG_DBG_WA_ENABLE);
 	}
 
 	if (mes->use_rs64mem) {
@@ -456,6 +464,11 @@ static int mes_userq_mqd_create(struct amdgpu_usermode_queue *queue,
 		userq_props->hqd_active = false;
 		userq_props->tmz_queue =
 			mqd_user->flags & AMDGPU_USERQ_CREATE_FLAGS_QUEUE_SECURE;
+
+		/* Keep the waves where they can enter the trap handler */
+		if (amdgpu_trap_vm_dbg_wa(adev,
+					  uq_mgr_to_fpriv(queue->userq_mgr)->vm.trap_obj))
+			userq_props->cu_flags = AMDGPU_UPDATE_FLAG_DBG_WA_ENABLE;
 
 		kfree(compute_mqd);
 	} else if (queue->queue_type == AMDGPU_HW_IP_GFX) {

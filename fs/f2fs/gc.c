@@ -1743,12 +1743,12 @@ next_step:
 			}
 
 			if (f2fs_has_inline_data(inode)) {
-				iput(inode);
 				set_sbi_flag(sbi, SBI_NEED_FSCK);
 				f2fs_err_ratelimited(sbi,
 					"inode %llu has both inline_data flag and "
 					"data block, nid=%u, ofs_in_node=%u",
 					inode->i_ino, dni.nid, ofs_in_node);
+				iput(inode);
 				continue;
 			}
 
@@ -1951,6 +1951,7 @@ static int do_garbage_collect(struct f2fs_sb_info *sbi,
 	while (segno < end_segno) {
 		unsigned int cur_segno;
 		unsigned int block_end_segno;
+		bool is_log;
 
 		/* find segment summary of victim */
 		struct f2fs_cached_block *sum_entry =
@@ -1968,7 +1969,16 @@ static int do_garbage_collect(struct f2fs_sb_info *sbi,
 		if (unlikely(freezing(current)))
 			goto next_block;
 
-		if (is_cursec(sbi, GET_SEC_FROM_SEG(sbi, segno))) {
+		/*
+		 * f2fs_do_replace_block() may switch a curseg to this segment
+		 * and back under sentry_lock, so check curseg w/ it held to
+		 * avoid seeing the transient state.
+		 */
+		down_read(&SIT_I(sbi)->sentry_lock);
+		is_log = is_cursec(sbi, GET_SEC_FROM_SEG(sbi, segno));
+		up_read(&SIT_I(sbi)->sentry_lock);
+
+		if (is_log) {
 			f2fs_err(sbi, "%s: segment %u is used by log",
 							__func__, segno);
 			f2fs_bug_on(sbi, 1);
@@ -2458,8 +2468,9 @@ static void update_fs_metadata(struct f2fs_sb_info *sbi, int secs)
 		FDEV(last_dev).end_blk =
 				(long long)FDEV(last_dev).end_blk + blks;
 #ifdef CONFIG_BLK_DEV_ZONED
-		FDEV(last_dev).nr_blkz = FDEV(last_dev).nr_blkz +
-					div_u64(blks, sbi->blocks_per_blkz);
+		if (bdev_is_zoned(FDEV(last_dev).bdev))
+			FDEV(last_dev).nr_blkz = FDEV(last_dev).nr_blkz +
+					div_s64(blks, sbi->blocks_per_blkz);
 #endif
 	}
 }

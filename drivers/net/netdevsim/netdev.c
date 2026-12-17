@@ -53,7 +53,7 @@ static void nsim_start_peer_tx_queue(struct net_device *dev, struct nsim_rq *rq)
 
 	/* TX device */
 	peer_dev = peer_ns->netdev;
-	if (dev->real_num_tx_queues != peer_dev->num_rx_queues)
+	if (READ_ONCE(peer_dev->real_num_tx_queues) != dev->num_rx_queues)
 		goto out;
 
 	txq = netdev_get_tx_queue(peer_dev, idx);
@@ -73,7 +73,7 @@ static void nsim_stop_tx_queue(struct net_device *tx_dev,
 	/* If different queues size, do not stop, since it is not
 	 * easy to find which TX queue is mapped here
 	 */
-	if (rx_dev->real_num_tx_queues != tx_dev->num_rx_queues)
+	if (READ_ONCE(tx_dev->real_num_tx_queues) != rx_dev->num_rx_queues)
 		return;
 
 	/* rq is the queue on the receive side */
@@ -85,6 +85,8 @@ static void nsim_stop_tx_queue(struct net_device *tx_dev,
 static int nsim_napi_rx(struct net_device *tx_dev, struct net_device *rx_dev,
 			struct nsim_rq *rq, struct sk_buff *skb)
 {
+	u16 idx = skb_get_queue_mapping(skb);
+
 	if (skb_queue_len(&rq->skb_queue) > NSIM_RING_SIZE) {
 		dev_kfree_skb_any(skb);
 		return NET_RX_DROP;
@@ -94,8 +96,7 @@ static int nsim_napi_rx(struct net_device *tx_dev, struct net_device *rx_dev,
 
 	/* Stop the peer TX queue avoiding dropping packets later */
 	if (skb_queue_len(&rq->skb_queue) >= NSIM_RING_SIZE)
-		nsim_stop_tx_queue(tx_dev, rx_dev, rq,
-				   skb_get_queue_mapping(skb));
+		nsim_stop_tx_queue(tx_dev, rx_dev, rq, idx);
 
 	return NET_RX_SUCCESS;
 }

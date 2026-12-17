@@ -217,6 +217,27 @@ bool __io_alloc_req_refill(struct io_ring_ctx *ctx);
 
 void io_activate_pollwq(struct io_ring_ctx *ctx);
 void io_restriction_clone(struct io_restriction *dst, struct io_restriction *src);
+
+/* Check SQE restrictions (opcode and flags). */
+static inline bool io_check_restriction(const struct io_restriction *restrictions,
+					u8 opcode, unsigned int sqe_flags)
+{
+	if (!restrictions->op_registered)
+		return true;
+	if (!test_bit(opcode, restrictions->sqe_op))
+		return false;
+
+	if ((sqe_flags & restrictions->sqe_flags_required) !=
+	    restrictions->sqe_flags_required)
+		return false;
+
+	if (sqe_flags & ~(restrictions->sqe_flags_allowed |
+			  restrictions->sqe_flags_required))
+		return false;
+
+	return true;
+}
+
 void io_poison_req(struct io_kiocb *req);
 
 static inline void io_lockdep_assert_cq_locked(struct io_ring_ctx *ctx)
@@ -343,7 +364,7 @@ static inline bool
 io_uring_alloc_cached_async_data(struct io_alloc_cache *cache,
 				 struct io_kiocb *req)
 {
-	if (!io_cache_alloc(cache, GFP_KERNEL, &req->async_data))
+	if (!io_cache_alloc(cache, GFP_KERNEL_ACCOUNT, &req->async_data))
 		return false;
 
 	io_req_set_flags(req, REQ_F_ASYNC_DATA);
@@ -355,7 +376,7 @@ static inline void *io_uring_alloc_async_data(struct io_kiocb *req)
 	const struct io_issue_def *def = &io_issue_defs[req->opcode];
 
 	WARN_ON_ONCE(!def->async_size);
-	req->async_data = kmalloc(def->async_size, GFP_KERNEL);
+	req->async_data = kmalloc(def->async_size, GFP_KERNEL_ACCOUNT);
 	if (req->async_data)
 		io_req_set_flags(req, REQ_F_ASYNC_DATA);
 	return req->async_data;

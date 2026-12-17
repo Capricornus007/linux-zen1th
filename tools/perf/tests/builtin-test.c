@@ -145,6 +145,7 @@ static struct test_suite *generic_tests[] = {
 	&suite__parse_no_sample_id_all,
 	&suite__hists_filter,
 	&suite__mmap_thread_lookup,
+	&suite__synthesize_procmap_query,
 	&suite__thread_maps_share,
 	&suite__thread_stack,
 	&suite__hists_output,
@@ -325,30 +326,6 @@ static const char *test_description(const struct test_suite *t, int test_case)
 	return t->desc;
 }
 
-static void requisites__fprintf(FILE *fp, const struct test_suite *t, int test_case)
-{
-	bool needs_mlock = t->needs_mlock, exclusive;
-
-	if (test_case < 0)
-		test_case = test_suite__num_test_cases(t) == 1 ? 0 : -1;
-
-	if (test_case >= 0) {
-		exclusive = t->test_cases[test_case].exclusive;
-		/* The catch-all implies every other requisite. */
-		needs_mlock = needs_mlock || exclusive;
-	} else {
-		exclusive = false;
-	}
-
-	if (!exclusive && !needs_mlock)
-		return;
-
-	fprintf(fp, " (");
-	if (exclusive)
-		fprintf(fp, "exclusive, ");
-	fprintf(fp, "mlock)");
-}
-
 static test_fnptr test_function(const struct test_suite *t, int test_case)
 {
 	if (test_case <= 0)
@@ -363,6 +340,41 @@ static bool test_exclusive(const struct test_suite *t, int test_case)
 		return t->test_cases[0].exclusive;
 
 	return t->test_cases[test_case].exclusive;
+}
+
+static bool test_needs_mlock(const struct test_suite *t, int test_case)
+{
+	if (t->needs_mlock)
+		return true;
+	if (!t->test_cases || test_case < 0)
+		return false;
+
+	return t->test_cases[test_case].needs_mlock;
+}
+
+static void requisites__fprintf(FILE *fp, const struct test_suite *t, int test_case)
+{
+	bool needs_mlock, exclusive;
+
+	if (test_case < 0)
+		test_case = test_suite__num_test_cases(t) == 1 ? 0 : -1;
+
+	if (test_case >= 0) {
+		exclusive = test_exclusive(t, test_case);
+		/* The catch-all implies every other requisite. */
+		needs_mlock = test_needs_mlock(t, test_case) || exclusive;
+	} else {
+		exclusive = false;
+		needs_mlock = t->needs_mlock;
+	}
+
+	if (!exclusive && !needs_mlock)
+		return;
+
+	fprintf(fp, " (");
+	if (exclusive)
+		fprintf(fp, "exclusive, ");
+	fprintf(fp, "mlock)");
 }
 
 static bool perf_test__matches(const char *desc, int suite_num, int argc, const char *argv[])
@@ -1169,7 +1181,7 @@ static int reap_child_test(struct child_test *child)
 }
 
 static void finish_test(struct child_test **child_tests, int running_test, int child_test_num,
-		int width)
+		int width, int *last_suite_printed)
 {
 	struct child_test *child_test = child_tests[running_test];
 	struct test_suite *t;
@@ -1194,9 +1206,10 @@ static void finish_test(struct child_test **child_tests, int running_test, int c
 	 * For test suites with subtests, display the suite name ahead of the
 	 * sub test names.
 	 */
-	if (test_suite__num_test_cases(t) > 1 && curr_test_case == 0)
+	if (test_suite__num_test_cases(t) > 1 && *last_suite_printed != curr_suite)
 		pr_info("%3d: %-*.*s:\n", curr_suite + 1, width, width,
 			test_description(t, -1));
+	*last_suite_printed = curr_suite;
 
 	/*
 	 * Busy loop reading from the child's stdout/stderr that are set to be
@@ -1408,7 +1421,8 @@ static void handle_child_pipe_activity(struct child_test *child, short revents)
 	}
 }
 
-static int finish_tests_parallel(struct child_test **child_tests, size_t num_tests, int width)
+static int finish_tests_parallel(struct child_test **child_tests, size_t num_tests, int width,
+				 int *last_suite_printed)
 {
 	size_t next_to_print = 0;
 	struct pollfd *pfds;
@@ -1416,7 +1430,6 @@ static int finish_tests_parallel(struct child_test **child_tests, size_t num_tes
 	size_t num_pfds = 0;
 	int last_running = -1;
 	size_t i;
-	int last_suite_printed = -1;
 	sigset_t set, oldset;
 
 	width = get_max_desc_width(width);
@@ -1494,13 +1507,13 @@ static int finish_tests_parallel(struct child_test **child_tests, size_t num_tes
 
 			if (next_child) {
 				if (test_suite__num_test_cases(next_child->test) > 1 &&
-				    last_suite_printed != next_child->suite_num) {
+				    *last_suite_printed != next_child->suite_num) {
 					pr_info("%3d: %-*.*s:\n",
 						next_child->suite_num + 1,
 						width, width,
 						test_description(
 							next_child->test, -1));
-					last_suite_printed = next_child->suite_num;
+					*last_suite_printed = next_child->suite_num;
 				}
 				print_test_result(next_child->test, next_child->suite_num,
 						  next_child->test_case_num, TEST_RUNNING, width,
@@ -1560,12 +1573,12 @@ static int finish_tests_parallel(struct child_test **child_tests, size_t num_tes
 			}
 
 			if (test_suite__num_test_cases(child->test) > 1 &&
-			    last_suite_printed != child->suite_num) {
+			    *last_suite_printed != child->suite_num) {
 				pr_info("%3d: %-*.*s:\n", child->suite_num + 1,
 					width, width,
 					test_description(child->test, -1));
-				last_suite_printed = child->suite_num;
 			}
+			*last_suite_printed = child->suite_num;
 
 			if (verbose > 1) {
 				if (test_suite__num_test_cases(child->test) > 1) {
@@ -1608,7 +1621,7 @@ static int finish_tests_parallel(struct child_test **child_tests, size_t num_tes
 }
 
 static int start_test(struct test_suite *test, int curr_suite, int curr_test_case,
-		struct child_test **child, int width, int pass)
+		struct child_test **child, int width, int pass, int *last_suite_printed)
 {
 	int err;
 
@@ -1618,6 +1631,15 @@ static int start_test(struct test_suite *test, int curr_suite, int curr_test_cas
 			struct timespec start_time, end_time;
 			double elapsed;
 
+			if (test_suite__num_test_cases(test) > 1 &&
+			    *last_suite_printed != curr_suite) {
+				int hdr_width = get_max_desc_width(width);
+
+				pr_info("%3d: %-*.*s:\n", curr_suite + 1,
+					hdr_width, hdr_width,
+					test_description(test, -1));
+			}
+			*last_suite_printed = curr_suite;
 			clock_gettime(CLOCK_MONOTONIC, &start_time);
 			pr_debug("--- start ---\n");
 			err = test_function(test, curr_test_case)(test, curr_test_case);
@@ -1657,7 +1679,8 @@ static int start_test(struct test_suite *test, int curr_suite, int curr_test_cas
 		(*child)->process.stdout_to_stderr = 1;
 	}
 	(*child)->process.no_exec_cmd = run_test_child;
-	if (mlock_budget && test->needs_mlock && !sequential && pass == 1 &&
+	if (mlock_budget && test_needs_mlock(test, curr_test_case) &&
+	    !sequential && pass == 1 &&
 	    mlock_budget->next_slot < mlock_budget->nr_slots)
 		(*child)->mlock_time = &mlock_budget->slots[mlock_budget->next_slot++];
 	clock_gettime(CLOCK_MONOTONIC, &(*child)->start_time);
@@ -1670,7 +1693,8 @@ static int start_test(struct test_suite *test, int curr_suite, int curr_test_cas
 	 */
 	setpgid((*child)->process.pid, (*child)->process.pid);
 	if (sequential || pass == 2) {
-		finish_test(child, /*running_test=*/0, /*child_test_num=*/1, width);
+		finish_test(child, /*running_test=*/0, /*child_test_num=*/1,
+			    width, last_suite_printed);
 		return 0;
 	}
 	return 0;
@@ -1803,6 +1827,7 @@ static int __cmd_test(struct test_suite **suites, int argc, const char *argv[],
 	static int width = 0;
 	struct timespec suite_start_time;
 	time_t suite_start_realtime;
+	int last_suite_printed;
 	int err = 0;
 
 	clock_gettime(CLOCK_MONOTONIC, &suite_start_time);
@@ -1856,6 +1881,8 @@ static int __cmd_test(struct test_suite **suites, int argc, const char *argv[],
 	 * runs the exclusive tests sequentially. In other modes all tests are
 	 * run in pass 1.
 	 */
+	last_suite_printed = -1;
+
 	for (int pass = 1; pass <= 2; pass++) {
 		int child_test_num = 0;
 		int curr_suite = 0;
@@ -1901,6 +1928,7 @@ static int __cmd_test(struct test_suite **suites, int argc, const char *argv[],
 						append_junit_testcase(desc, desc, TEST_SKIP,
 								      "user override", NULL, 0.0);
 					}
+					last_suite_printed = -1;
 				}
 				continue;
 			}
@@ -1913,7 +1941,7 @@ static int __cmd_test(struct test_suite **suites, int argc, const char *argv[],
 						continue;
 					err = start_test(*t, curr_suite, curr_test_case,
 							 &child_tests[child_test_num++],
-							 width, pass);
+							 width, pass, &last_suite_printed);
 					if (err)
 						goto err_out;
 				}
@@ -1921,7 +1949,8 @@ static int __cmd_test(struct test_suite **suites, int argc, const char *argv[],
 		}
 		if (!sequential) {
 			/* Parallel mode starts tests but doesn't finish them. Do that now. */
-			err = finish_tests_parallel(child_tests, num_tests, width);
+			err = finish_tests_parallel(child_tests, num_tests, width,
+						    &last_suite_printed);
 			if (err)
 				goto err_out;
 		}
@@ -1930,9 +1959,11 @@ err_out:
 	signal(SIGINT, SIG_DFL);
 	signal(SIGTERM, SIG_DFL);
 	if (err) {
+		int err_last_suite = -1;
+
 		pr_err("Internal test harness failure. Completing any started tests:\n:");
 		for (size_t x = 0; x < num_tests; x++)
-			finish_test(child_tests, x, num_tests, width);
+			finish_test(child_tests, x, num_tests, width, &err_last_suite);
 	}
 	print_tests_summary(&suite_start_time, suite_start_realtime);
 	free(global_pfds);
@@ -1949,9 +1980,22 @@ static int perf_test__list(FILE *fp, struct test_suite **suites, int argc, const
 
 	for (struct test_suite **t = suites; *t; t++, curr_suite++) {
 		int curr_test_case;
+		bool suite_matched = perf_test__matches(test_description(*t, -1),
+							curr_suite, argc, argv);
 
-		if (!perf_test__matches(test_description(*t, -1), curr_suite, argc, argv))
-			continue;
+		if (!suite_matched) {
+			bool skip = true;
+
+			test_suite__for_each_test_case(*t, curr_test_case) {
+				if (perf_test__matches(test_description(*t, curr_test_case),
+						       curr_suite, argc, argv)) {
+					skip = false;
+					break;
+				}
+			}
+			if (skip)
+				continue;
+		}
 
 		fprintf(fp, "%3d: %s", curr_suite + 1, test_description(*t, -1));
 		if (list_requisites)
@@ -1962,6 +2006,11 @@ static int perf_test__list(FILE *fp, struct test_suite **suites, int argc, const
 			continue;
 
 		test_suite__for_each_test_case(*t, curr_test_case) {
+			if (!suite_matched &&
+			    !perf_test__matches(test_description(*t, curr_test_case),
+						curr_suite, argc, argv))
+				continue;
+
 			fprintf(fp, "%3d.%1d: %s", curr_suite + 1, curr_test_case + 1,
 				test_description(*t, curr_test_case));
 			if (list_requisites)
@@ -2196,23 +2245,30 @@ static int perf_test__config(const char *var, const char *value,
 	return 0;
 }
 
+static void free_suites(struct test_suite **suites)
+{
+	if (!suites)
+		return;
+
+	for (size_t i = 0; suites[i]; i++)
+		free_script_test_suite(suites[i]);
+	free(suites);
+}
+
 static struct test_suite **build_suites(void)
 {
-	/*
-	 * TODO: suites is static to avoid needing to clean up the scripts tests
-	 * for leak sanitizer.
-	 */
-	static struct test_suite **suites[] = {
+	struct test_suite **script_suites = create_script_test_suites();
+	struct test_suite **suites[] = {
 		generic_tests,
 		arch_tests,
-		NULL,
+		script_suites,
 	};
 	struct test_suite **result;
 	struct test_suite *t;
 	size_t n = 0, num_suites = 0;
 
-	if (suites[2] == NULL)
-		suites[2] = create_script_test_suites();
+	if (!script_suites)
+		return NULL;
 
 #define for_each_suite(suite)						\
 	for (size_t i = 0, j = 0; i < ARRAY_SIZE(suites); i++, j = 0)	\
@@ -2223,6 +2279,7 @@ static struct test_suite **build_suites(void)
 			int ret = t->setup(t);
 
 			if (ret < 0) {
+				free_script_test_suites(script_suites);
 				errno = -ret;
 				return NULL;
 			}
@@ -2231,24 +2288,37 @@ static struct test_suite **build_suites(void)
 	}
 
 	result = calloc(num_suites + 1, sizeof(struct test_suite *));
-	if (!result)
-		return NULL;
+	if (!result) {
+		int saved_errno = errno;
 
-	for (int pass = 1; pass <= 2; pass++) {
+		free_script_test_suites(script_suites);
+		errno = saved_errno;
+		return NULL;
+	}
+
+	/*
+	 * Order suites as: purely parallel, mixed (both parallel and
+	 * exclusive subtests), and purely exclusive. This keeps suite
+	 * numbering aligned with pass 1 (parallel) and pass 2 (exclusive).
+	 */
+	for (int pass = 1; pass <= 3; pass++) {
 		for_each_suite(t) {
-			bool exclusive = false;
+			bool has_parallel = false, has_exclusive = false;
 			int curr_test_case;
 
 			test_suite__for_each_test_case(t, curr_test_case) {
-				if (test_exclusive(t, curr_test_case)) {
-					exclusive = true;
-					break;
-				}
+				if (test_exclusive(t, curr_test_case))
+					has_exclusive = true;
+				else
+					has_parallel = true;
 			}
-			if ((!exclusive && pass == 1) || (exclusive && pass == 2))
+			if ((pass == 1 && !has_exclusive) ||
+			    (pass == 2 && has_parallel && has_exclusive) ||
+			    (pass == 3 && !has_parallel && has_exclusive))
 				result[n++] = t;
 		}
 	}
+	free(script_suites);
 	return result;
 #undef for_each_suite
 }
@@ -2264,13 +2334,14 @@ static size_t perf_test__count_mlock_budget(struct test_suite **suites, int argc
 		int curr_test_case;
 		bool suite_matched;
 
-		if (!t->needs_mlock || intlist__find(skiplist, curr_suite + 1))
+		if (intlist__find(skiplist, curr_suite + 1))
 			continue;
 
 		suite_matched = perf_test__matches(test_description(t, /*test_case=*/-1),
 						   curr_suite, argc, argv);
 		test_suite__for_each_test_case(t, curr_test_case) {
-			if (test_exclusive(t, curr_test_case))
+			if (!test_needs_mlock(t, curr_test_case) ||
+			    test_exclusive(t, curr_test_case))
 				continue;
 
 			if (suite_matched ||
@@ -2306,7 +2377,7 @@ static void perf_test__setup_mlock_budget(struct test_suite **suites, int argc,
 
 	/* Nothing can be denied the budget, nothing to take turns for. */
 	if (!perf_test__mlock_budget_exhaustible()) {
-		pr_debug("Not taking turns using the perf mlock budget: nothing can exhaust it\n");
+		pr_debug3("Not taking turns using the perf mlock budget: nothing can exhaust it\n");
 		return;
 	}
 
@@ -2332,7 +2403,7 @@ static void perf_test__setup_mlock_budget(struct test_suite **suites, int argc,
 	if (!mutex_init_pshared_robust(&mlock_budget->lock)) {
 		munmap(mlock_budget, size);
 		mlock_budget = NULL;
-		pr_debug("Not taking turns using the perf mlock budget\n");
+		pr_debug3("Not taking turns using the perf mlock budget\n");
 	}
 }
 
@@ -2419,7 +2490,7 @@ int cmd_test(int argc, const char **argv)
 			return errno ? -errno : -ENOMEM;
 		list_requisites = !strcmp(argv[0], "requisites");
 		ret = perf_test__list(stdout, suites, argc - 1, argv + 1);
-		free(suites);
+		free_suites(suites);
 		return ret;
 	}
 
@@ -2460,7 +2531,7 @@ int cmd_test(int argc, const char **argv)
 	perf_test__setup_mlock_budget(suites, argc, argv, skiplist);
 	ret = __cmd_test(suites, argc, argv, skiplist);
 	perf_test__teardown_mlock_budget();
-	free(suites);
+	free_suites(suites);
 	intlist__delete(skiplist);
 	return ret;
 }

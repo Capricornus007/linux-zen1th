@@ -39,6 +39,7 @@ struct test_case {
 	const char *skip_reason;
 	test_fnptr run_case;
 	bool exclusive;
+	bool needs_mlock;
 	void *priv;
 };
 
@@ -48,9 +49,10 @@ struct test_suite {
 	void *priv;
 	int (*setup)(struct test_suite *suite);
 	/*
-	 * Set for the suites mapping perf ring buffers, that need room in the
-	 * per user budget set in kernel.perf_event_mlock_kb, see
-	 * shell_test__requisites() for the shell suites.
+	 * Set for suites whose test cases all map perf ring buffers and need
+	 * room in the per user budget set in kernel.perf_event_mlock_kb.
+	 * Individual test cases can also set test_case.needs_mlock, see
+	 * shell_test__requisites() for shell suites.
 	 */
 	bool needs_mlock;
 };
@@ -156,6 +158,7 @@ DECLARE_SUITE(dwarf_unwind);
 DECLARE_SUITE(expr);
 DECLARE_SUITE(hists_filter);
 DECLARE_SUITE(mmap_thread_lookup);
+DECLARE_SUITE(synthesize_procmap_query);
 DECLARE_SUITE(thread_maps_share);
 DECLARE_SUITE(thread_stack);
 DECLARE_SUITE(hists_output);

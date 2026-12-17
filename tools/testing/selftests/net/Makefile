@@ -35,6 +35,7 @@ TEST_PROGS := \
 	fcnal-other.sh \
 	fdb_flush.sh \
 	fdb_notify.sh \
+	fdb_notify_portid.py \
 	fib-onlink-tests.sh \
 	fib_nexthop_multiprefix.sh \
 	fib_nexthop_nongw.sh \
@@ -207,6 +208,7 @@ TEST_GEN_PROGS := \
 	so_reserve_mem \
 	tap \
 	tcp_port_share \
+	tcp_zerocopy_receive \
 	tls \
 	udp_splice_checksum \
 # end of TEST_GEN_PROGS

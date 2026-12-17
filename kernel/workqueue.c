@@ -1875,11 +1875,16 @@ static bool pwq_tryinc_nr_active(struct pool_workqueue *pwq, bool fill)
 	 * already waiting on $nna, pwq_dec_nr_active() will maintain the
 	 * concurrency level. Don't jump the line.
 	 *
+	 * @pwq can be pending with no inactive work items, e.g. after @fill or
+	 * cancel. pwq_dec_nr_active() doesn't drop it while frozen, so it can
+	 * stay pending with nothing active. Skip the pending test then.
+	 *
 	 * We need to ignore the pending test after max_active has increased as
 	 * pwq_dec_nr_active() can only maintain the concurrency level but not
 	 * increase it. This is indicated by @fill.
 	 */
-	if (!list_empty(&pwq->pending_node) && likely(!fill))
+	if (!list_empty(&pwq->pending_node) &&
+	    !list_empty(&pwq->inactive_works) && likely(!fill))
 		goto out;
 
 	obtained = tryinc_node_nr_active(nna);
@@ -7254,23 +7259,18 @@ int workqueue_online_cpu(unsigned int cpu)
 {
 	struct worker_pool *pool;
 	struct workqueue_struct *wq;
-	int pi;
+	int bkt;
 
 	mutex_lock(&wq_pool_mutex);
 
 	cpumask_set_cpu(cpu, wq_online_cpumask);
 
-	for_each_pool(pool, pi) {
-		/* BH pools aren't affected by hotplug */
-		if (pool->flags & POOL_BH)
-			continue;
-
-		mutex_lock(&wq_pool_attach_mutex);
-		if (pool->cpu == cpu)
+	scoped_guard(mutex, &wq_pool_attach_mutex) {
+		for_each_cpu_worker_pool(pool, cpu)
 			rebind_workers(pool);
-		else if (pool->cpu < 0)
+
+		hash_for_each(unbound_pool_hash, bkt, pool, hash_node)
 			restore_unbound_workers_cpumask(pool, cpu);
-		mutex_unlock(&wq_pool_attach_mutex);
 	}
 
 	/*

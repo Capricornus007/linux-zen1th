@@ -1119,12 +1119,6 @@ out_free_pgtable:
 	return err;
 }
 
-void kvm_uninit_stage2_mmu(struct kvm *kvm)
-{
-	kvm_free_stage2_pgd(&kvm->arch.mmu);
-	kvm_mmu_free_memory_cache(&kvm->arch.mmu.split_page_cache);
-}
-
 static void stage2_unmap_memslot(struct kvm *kvm,
 				 struct kvm_memory_slot *memslot)
 {
@@ -2256,28 +2250,15 @@ out_unlock:
 static int user_mem_abort(const struct kvm_s2_fault_desc *s2fd,
 			  struct kvm_s2_fault_result *result)
 {
-	bool perm_fault = kvm_s2_fault_is_perm(s2fd);
 	struct kvm_s2_fault_vma_info s2vi = {};
 	enum kvm_pgtable_prot prot;
 	void *memcache;
 	int ret;
 
-	/*
-	 * Permission faults just need to update the existing leaf entry,
-	 * and so normally don't require allocations from the memcache. The
-	 * only exception to this is when dirty logging is enabled at runtime
-	 * and a fault needs to collapse a block entry into a table.
-	 * Under pKVM a permission fault can also collapse pages into a block,
-	 * which needs a fresh mapping object, and the hypervisor requires the
-	 * min-pages memcache even when the install allocates nothing.
-	 */
 	memcache = get_mmu_memcache(s2fd->vcpu);
-	if (!perm_fault || memslot_is_logging(s2fd->memslot) ||
-	    is_protected_kvm_enabled()) {
-		ret = topup_mmu_memcache(s2fd->mmu, memcache);
-		if (ret)
-			return ret;
-	}
+	ret = topup_mmu_memcache(s2fd->mmu, memcache);
+	if (ret)
+		return ret;
 
 	ret = kvm_s2_fault_pin_pfn(s2fd, &s2vi);
 	if (ret == -EHWPOISON) {
@@ -2372,7 +2353,7 @@ int kvm_handle_guest_sea(struct kvm_vcpu *vcpu)
 	 * within KVM. apei_claim_sea() expects to be called with IRQs enabled.
 	 */
 	lockdep_assert_irqs_enabled();
-	if (apei_claim_sea(NULL) == 0)
+	if (apei_claim_sea() == 0)
 		return 1;
 
 	if (host_owns_sea(vcpu, esr) ||
@@ -3088,8 +3069,10 @@ int kvm_arch_pre_fault_allowed(struct kvm_vcpu *vcpu)
 		return -EOPNOTSUPP;
 	if (!kvm_vcpu_initialized(vcpu))
 		return -ENOEXEC;
+	if (signal_pending(current))
+		return -EINTR;
 
-	return 0;
+	return kvm_vcpu_first_run_init(vcpu);
 }
 
 /**

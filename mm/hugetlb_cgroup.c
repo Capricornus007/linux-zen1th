@@ -287,6 +287,8 @@ static struct hugetlb_cgroup *hugetlb_cgroup_from_mm(struct mm_struct *mm)
 
 #ifdef CONFIG_MEMCG
 	/* Like memcg, charge the owner of the mm we allocate for. */
+	if (!mm)
+		mm = current->mm;
 	if (mm)
 		task = rcu_dereference(mm->owner);
 #endif

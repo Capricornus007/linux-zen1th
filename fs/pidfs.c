@@ -359,6 +359,12 @@ static bool pidfs_task_owns_pid(struct task_struct *task, struct pid *pid)
 	return pid_task(pid, PIDTYPE_PID) == task;
 }
 
+static_assert(sizeof(struct pidfd_info) == PIDFD_INFO_SIZE_VER3);
+static_assert(offsetofend(struct pidfd_info, exit_code)		== PIDFD_INFO_SIZE_VER0);
+static_assert(offsetofend(struct pidfd_info, coredump_signal)	== PIDFD_INFO_SIZE_VER1);
+static_assert(offsetofend(struct pidfd_info, coredump_pad)	== PIDFD_INFO_SIZE_VER2);
+static_assert(offsetofend(struct pidfd_info, supported_mask)	== PIDFD_INFO_SIZE_VER3);
+
 static long pidfd_info(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct pidfd_info __user *uinfo = (struct pidfd_info __user *)arg;
@@ -370,8 +376,6 @@ static long pidfd_info(struct file *file, unsigned int cmd, unsigned long arg)
 	struct pidfs_attr *attr;
 	const struct cred *c;
 	__u64 mask;
-
-	BUILD_BUG_ON(sizeof(struct pidfd_info) != PIDFD_INFO_SIZE_VER3);
 
 	if (!uinfo)
 		return -EINVAL;
@@ -488,8 +492,12 @@ again:
 	 * while we were looking at it. Start over: there is exit information
 	 * now, or a new task. Don't go by ->thread_pid, exchange_tids()
 	 * updates it only after it has moved @pid.
+	 *
+	 * A NULL ->thread_pid is the exception: the task was reaped. It makes
+	 * the ppid read as 0, and can be visible before the task has left @pid.
 	 */
-	if (!pidfs_task_owns_pid(task, pid) || kinfo.tgid == 0) {
+	if (!pidfs_task_owns_pid(task, pid) || !pid_alive(task) ||
+	    kinfo.tgid == 0) {
 		put_task_struct(task);
 		task = NULL;
 		memset(&kinfo, 0, sizeof(kinfo));
@@ -821,7 +829,8 @@ static const struct file_operations pidfs_file_operations = {
 
 struct pid *pidfd_pid(const struct file *file)
 {
-	if (file->f_op != &pidfs_file_operations)
+	file = verify_file(file, &pidfs_file_operations);
+	if (!file)
 		return ERR_PTR(-EBADF);
 	return file_inode(file)->i_private;
 }

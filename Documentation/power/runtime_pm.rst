@@ -405,8 +405,9 @@ probe. This can happen with systems such as the network device layer.
 It may be desirable to suspend the device once ->probe() has finished.
 Therefore the driver core uses the asynchronous pm_request_idle() to submit a
 request to execute the subsystem-level idle callback for the device at that
-time.  A driver that makes use of the runtime autosuspend feature may want to
-update the last busy mark before returning from ->probe().
+time.  Because pm_request_idle() updates the last busy mark automatically,
+drivers using autosuspend do not need to update it before returning from
+->probe().
 
 Moreover, the driver core prevents runtime PM callbacks from racing with the bus
 notifier callback in __device_release_driver(), which is necessary because the
@@ -627,19 +628,35 @@ registration the length should be controlled by user space, using the
 /sys/devices/.../power/autosuspend_delay_ms attribute.
 
 In order to use autosuspend, subsystems or drivers must call
-pm_runtime_use_autosuspend() (preferably before registering the device), and
-thereafter they should use the various \*_autosuspend() helper functions
-instead of the non-autosuspend counterparts::
+pm_runtime_use_autosuspend() (preferably before registering the device).
 
-	Instead of: pm_runtime_suspend    use: pm_runtime_autosuspend;
-	Instead of: pm_schedule_suspend   use: pm_request_autosuspend;
-	Instead of: pm_runtime_put        use: pm_runtime_put_autosuspend;
-	Instead of: pm_runtime_put_sync   use: pm_runtime_put_sync_autosuspend.
+Historically, the runtime PM documentation has also recommended using
+autosuspend-suffixed versions of many helper functions.  These are largely
+obsolete, as they behave nearly identically to their non-suffixed counterparts.
+Avoid using them in new code:
 
-Drivers may also continue to use the non-autosuspend helper functions; they
-will behave normally, which means sometimes taking the autosuspend delay into
-account (see pm_runtime_idle()). The autosuspend variants of the functions also
-call pm_runtime_mark_last_busy().
+=======================================  ============================================
+Preferred                                Deprecated
+=======================================  ============================================
+pm_runtime_put()                         pm_runtime_put_autosuspend()
+pm_runtime_put_sync()                    pm_runtime_put_sync_autosuspend()
+PM_RUNTIME_ACQUIRE()                     PM_RUNTIME_ACQUIRE_AUTOSUSPEND()
+PM_RUNTIME_ACQUIRE_IF_ENABLED()          PM_RUNTIME_ACQUIRE_IF_ENABLED_AUTOSUSPEND()
+``pm_runtime_active`` guard              ``pm_runtime_active_auto`` guard
+``pm_runtime_active_try`` guard          ``pm_runtime_active_auto_try`` guard
+``pm_runtime_active_try_enabled`` guard  ``pm_runtime_active_auto_try_enabled`` guard
+=======================================  ============================================
+
+There are a few exceptions still, where, for example, pm_runtime_suspend()
+ignores the autosuspend delay, so prefer pm_runtime_autosuspend() when using
+autosuspend:
+
+=======================================  ============================================
+Non-autosuspend                          Autosuspend
+=======================================  ============================================
+pm_runtime_suspend()                     pm_runtime_autosuspend()
+pm_schedule_suspend()                    pm_request_autosuspend()
+=======================================  ============================================
 
 Under some circumstances a driver or subsystem may want to prevent a device
 from autosuspending immediately, even though the usage counter is zero and the
@@ -674,7 +691,7 @@ Here is a schematic pseudo-code example:
 	{
 		lock(&foo->private_lock);
 		if (--foo->num_pending_requests == 0)
-			pm_runtime_put_autosuspend(&foo->dev);
+			pm_runtime_put(&foo->dev);
 		else
 			foo_process_next_request(foo);
 		unlock(&foo->private_lock);
@@ -704,7 +721,6 @@ Here is a schematic pseudo-code example:
 		lock(&foo->private_lock);
 		/* ... resume the device ... */
 		foo->is_suspended = 0;
-		pm_runtime_mark_last_busy(&foo->dev);
 		if (foo->num_pending_requests > 0)
 			foo_process_next_request(foo);
 		unlock(&foo->private_lock);
@@ -1098,12 +1114,6 @@ accordingly.
 		pm_runtime_use_autosuspend(dev);
 
 		/*
-		 * Update last busy timestamp so the driver core's post-probe
-		 * pm_request_idle() respects the autosuspend delay.
-		 */
-		pm_runtime_mark_last_busy(dev);
-
-		/*
 		 * devm_pm_runtime_enable() ensures that pm_runtime_disable()
 		 * and pm_runtime_dont_use_autosuspend() are called upon driver
 		 * unbind.
@@ -1144,9 +1154,11 @@ ensure the device is active by calling pm_runtime_resume_and_get() or similar.
 Basic I/O
 ~~~~~~~~~
 
-For devices without autosuspend, work completion is signaled with
-pm_runtime_put(), which drops the usage counter and queues an asynchronous idle
-check once the counter reaches zero:
+Work completion is signaled with pm_runtime_put(), which updates the
+last-access timestamp, drops the usage counter, and asynchronously requests an
+idle check and suspension (respecting any configured autosuspend delay) once
+the counter reaches zero.  It works for both autosuspend and non-autosuspend
+devices:
 
 .. code-block:: c
 
@@ -1162,40 +1174,10 @@ check once the counter reaches zero:
 		ret = foo_hardware_transfer(priv, buf, count);
 
 		/*
-		 * Drop usage counter and request asynchronous idle check (and
-		 * suspend, if possible).
+		 * Update last_busy, drop usage counter, and request
+		 * asynchronous (auto)suspend if the counter reaches zero.
 		 */
 		pm_runtime_put(priv->dev);
-
-		return ret;
-	}
-
-Autosuspend I/O
-~~~~~~~~~~~~~~~
-
-For devices using autosuspend, work completion is signaled with
-pm_runtime_put_autosuspend(), which drops the usage counter and defers
-suspension until the autosuspend delay expires:
-
-.. code-block:: c
-
-	int foo_do_transfer(struct foo_priv *priv, void *buf, size_t count)
-	{
-		int ret;
-
-		ret = pm_runtime_resume_and_get(priv->dev);
-		if (ret < 0)
-			return ret;
-
-		/* Access hardware registers or perform data transfer... */
-		ret = foo_hardware_transfer(priv, buf, count);
-
-		/*
-		 * Drop the usage counter and schedule an autosuspend once
-		 * the delay expires. Note that pm_runtime_put_autosuspend()
-		 * updates the last-access timestamp automatically.
-		 */
-		pm_runtime_put_autosuspend(priv->dev);
 
 		return ret;
 	}
@@ -1270,10 +1252,10 @@ using pm_runtime_get_if_in_use() or pm_runtime_get_if_active():
 
 		/*
 		 * Release the reference acquired by pm_runtime_get_if_active().
-		 * For autosuspend devices, use pm_runtime_put_autosuspend();
-		 * for non-autosuspend devices, use pm_runtime_put().
+		 * pm_runtime_put() updates last_busy and respects autosuspend
+		 * when enabled.
 		 */
-		pm_runtime_put_autosuspend(priv->dev);
+		pm_runtime_put(priv->dev);
 
 		return ret;
 	}

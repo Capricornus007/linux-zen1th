@@ -23,7 +23,7 @@
 #include "squashfs.h"
 #include "xattr.h"
 
-s64 squashfs_xattr_lookup_start(struct super_block *sb, u32 index)
+s64 squashfs_get_xattr_id_block(struct super_block *sb, u32 index)
 {
 	struct squashfs_sb_info *msblk = sb->s_fs_info;
 	s64 start;
@@ -56,7 +56,7 @@ s64 squashfs_xattr_lookup_start(struct super_block *sb, u32 index)
 		start = le64_to_cpu(msblk->xattr_id_array[block]);
 	}
 
-	if (start < msblk->xattr_id_table_start || start >= msblk->xattr_id_table)
+	if (start < msblk->xattr_id_blocks_start || start >= msblk->xattr_id_table)
 		return -EIO;
 
 	return start;
@@ -78,7 +78,7 @@ int squashfs_xattr_lookup(struct super_block *sb, unsigned int index,
 	if (index >= msblk->xattr_ids)
 		return -EINVAL;
 
-	start = squashfs_xattr_lookup_start(sb, index);
+	start = squashfs_get_xattr_id_block(sb, index);
 	if (start < 0)
 		return start;
 
@@ -133,7 +133,7 @@ int squashfs_read_xattr_id_table(struct super_block *sb, u64 table_start,
 		return -EINVAL;
 
 	if (len <= (PAGE_SIZE * 4)) {
-		/* Read fragment indexes into memory */
+		/* Read xattr id indexes into memory */
 		s32 n, indexes = squashfs_xattr_blocks(*xattr_ids);
 		__le64 *array = squashfs_read_table(sb, start, len);
 
@@ -167,8 +167,8 @@ int squashfs_read_xattr_id_table(struct super_block *sb, u64 table_start,
 			return -EINVAL;
 		}
 
-		msblk->xattr_id_table_start = le64_to_cpu(array[0]);
-		if (*xattr_table_start >= msblk->xattr_id_table_start) {
+		msblk->xattr_id_blocks_start = le64_to_cpu(array[0]);
+		if (*xattr_table_start >= msblk->xattr_id_blocks_start) {
 			kfree(array);
 			return -EINVAL;
 		}
@@ -184,9 +184,9 @@ int squashfs_read_xattr_id_table(struct super_block *sb, u64 table_start,
 
 		msblk->xattr_id_cache = cache;
 		msblk->xattr_id_is_cache = true;
-		msblk->xattr_id_table_start = 0;
+		msblk->xattr_id_blocks_start = 0;
 
-		res = squashfs_xattr_lookup_start(sb, 0);
+		res = squashfs_get_xattr_id_block(sb, 0);
 		if (res < 0)
 			goto corrupted;
 
@@ -195,7 +195,7 @@ int squashfs_read_xattr_id_table(struct super_block *sb, u64 table_start,
 			goto corrupted;
 		}
 
-		msblk->xattr_id_table_start = res;
+		msblk->xattr_id_blocks_start = res;
 	}
 
 	return 0;

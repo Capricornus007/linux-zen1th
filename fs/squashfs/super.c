@@ -430,13 +430,13 @@ allocate_id_index_table:
 		goto failed_mount;
 	}
 
-	err = squashfs_inode_lookup_start(sb, 1);
+	err = squashfs_get_lookup_block(sb, 1);
 	if (err < 0) {
 		errorf(fc, "unable to read inode lookup table on %pg",
 		       sb->s_bdev);
 		goto failed_mount;
 	}
-	next_table = msblk->lookup_table_start = err;
+	next_table = msblk->lookup_blocks_start = err;
 
 	sb->s_export_op = &squashfs_export_ops;
 
@@ -461,13 +461,13 @@ handle_fragments:
 		goto failed_mount;
 	}
 
-	err = squashfs_frag_lookup_start(sb, 0);
+	err = squashfs_get_fragment_block(sb, 0);
 	if (err < 0) {
 		errorf(fc, "unable to read fragment index table on %pg",
 		       sb->s_bdev);
 		goto failed_mount;
 	}
-	next_table = msblk->fragment_table_start = err;
+	next_table = msblk->fragment_blocks_start = err;
 
 check_directory_table:
 	/* Sanity check directory_table */

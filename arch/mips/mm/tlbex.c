@@ -35,11 +35,10 @@
 #include <asm/mipsregs.h>
 #include <asm/mmu_context.h>
 #include <asm/regdef.h>
+#include <asm/r10k-llsc.h>
 #include <asm/uasm.h>
 #include <asm/setup.h>
-#ifdef CONFIG_SB1_PASS_2_WORKAROUNDS
-#include <asm/sibyte/sb1250.h>
-#endif
+#include <asm/bugs.h>
 #include <asm/tlbex.h>
 
 static int mips_xpa_disabled;
@@ -89,16 +88,14 @@ static inline int r4k_250MHZhwbug(void)
 
 static inline int __maybe_unused bcm1250_m3_war(void)
 {
-#ifdef CONFIG_SB1_PASS_2_WORKAROUNDS
-	return sb1250_m3_workaround_needed();
-#else
+	if (IS_ENABLED(CONFIG_SB1_PASS_2_WORKAROUNDS))
+		return sb1250_m3_workaround_needed();
 	return 0;
-#endif
 }
 
 static inline int __maybe_unused r10000_llsc_war(void)
 {
-	return IS_ENABLED(CONFIG_WAR_R10000_LLSC);
+	return r10k_llsc_war;
 }
 
 static int use_bbit_insns(void)
@@ -571,6 +568,7 @@ void build_tlb_write_entry(u32 **p, struct uasm_label **l,
 		break;
 
 	case CPU_XBURST:
+	case CPU_XBURST2:
 		tlbw(p);
 		uasm_i_nop(p);
 		break;

@@ -633,14 +633,15 @@ static int kxcjk1013_set_power_state(struct kxcjk1013_data *data, bool on)
 #ifdef CONFIG_PM
 	int ret;
 
-	if (on)
+	if (on) {
 		ret = pm_runtime_resume_and_get(&data->client->dev);
-	else
-		ret = pm_runtime_put_autosuspend(&data->client->dev);
-	if (ret < 0) {
-		dev_err(&data->client->dev,
-			"Failed: %s for %d\n", __func__, on);
-		return ret;
+		if (ret < 0) {
+			dev_err(&data->client->dev,
+				"%s: failed to resume: %d\n", __func__, ret);
+			return ret;
+		}
+	} else {
+		pm_runtime_put_autosuspend(&data->client->dev);
 	}
 #endif
 
@@ -1487,7 +1488,7 @@ static int kxcjk1013_probe(struct i2c_client *client)
 		if (ret)
 			goto err_poweroff;
 
-		indio_dev->trig = iio_trigger_get(data->dready_trig);
+		indio_dev->default_trigger = data->dready_trig;
 
 		data->motion_trig->ops = &kxcjk1013_trigger_ops;
 		iio_trigger_set_drvdata(data->motion_trig, indio_dev);
@@ -1632,6 +1633,7 @@ static const struct i2c_device_id kxcjk1013_id[] = {
 	{ .name = "kxcj91008", .driver_data = (kernel_ulong_t)&kxcj91008_info },
 	{ .name = "kxtj21009", .driver_data = (kernel_ulong_t)&kxtj21009_info },
 	{ .name = "kxtf9", .driver_data = (kernel_ulong_t)&kxtf9_info },
+	{ .name = "kx022-1020", .driver_data = (kernel_ulong_t)&kx0231025_info },
 	{ .name = "kx023-1025", .driver_data = (kernel_ulong_t)&kx0231025_info },
 	{ }
 };
@@ -1642,6 +1644,7 @@ static const struct of_device_id kxcjk1013_of_match[] = {
 	{ .compatible = "kionix,kxcj91008", &kxcj91008_info },
 	{ .compatible = "kionix,kxtj21009", &kxtj21009_info },
 	{ .compatible = "kionix,kxtf9", &kxtf9_info },
+	{ .compatible = "kionix,kx022-1020", &kx0231025_info },
 	{ .compatible = "kionix,kx023-1025", &kx0231025_info },
 	{ }
 };

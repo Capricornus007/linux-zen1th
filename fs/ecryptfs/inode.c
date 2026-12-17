@@ -149,9 +149,14 @@ static int ecryptfs_do_unlink(struct inode *dir, struct dentry *dentry,
 	struct inode *lower_dir;
 	int rc;
 
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		return rc;
 	lower_dentry = ecryptfs_start_removing_dentry(dentry);
-	if (IS_ERR(lower_dentry))
-		return PTR_ERR(lower_dentry);
+	if (IS_ERR(lower_dentry)) {
+		rc = PTR_ERR(lower_dentry);
+		goto out_drop_write;
+	}
 
 	lower_dir = lower_dentry->d_parent->d_inode;
 	rc = vfs_unlink(&nop_mnt_idmap, lower_dir, lower_dentry, NULL);
@@ -166,6 +171,8 @@ out_unlock:
 	end_removing(lower_dentry);
 	if (!rc)
 		d_drop(dentry);
+out_drop_write:
+	ecryptfs_drop_write(dentry);
 	return rc;
 }
 
@@ -273,8 +280,12 @@ ecryptfs_create(const struct mnt_idmap *idmap,
 	struct inode *ecryptfs_inode;
 	int rc;
 
+	rc = ecryptfs_want_write(ecryptfs_dentry);
+	if (rc)
+		return rc;
 	ecryptfs_inode = ecryptfs_do_create(directory_inode, ecryptfs_dentry,
 					    mode);
+	ecryptfs_drop_write(ecryptfs_dentry);
 	if (IS_ERR(ecryptfs_inode)) {
 		ecryptfs_printk(KERN_WARNING, "Failed to create file in"
 				"lower filesystem\n");
@@ -439,9 +450,14 @@ static int ecryptfs_link(struct dentry *old_dentry, struct inode *dir,
 
 	file_size_save = i_size_read(d_inode(old_dentry));
 	lower_old_dentry = ecryptfs_dentry_to_lower(old_dentry);
+	rc = ecryptfs_want_write(new_dentry);
+	if (rc)
+		return rc;
 	lower_new_dentry = ecryptfs_start_creating_dentry(new_dentry);
-	if (IS_ERR(lower_new_dentry))
-		return PTR_ERR(lower_new_dentry);
+	if (IS_ERR(lower_new_dentry)) {
+		rc = PTR_ERR(lower_new_dentry);
+		goto out_drop_write;
+	}
 	lower_dir = lower_new_dentry->d_parent->d_inode;
 	rc = vfs_link(lower_old_dentry, &nop_mnt_idmap, lower_dir,
 		      lower_new_dentry, NULL);
@@ -457,6 +473,8 @@ static int ecryptfs_link(struct dentry *old_dentry, struct inode *dir,
 	i_size_write(d_inode(new_dentry), file_size_save);
 out_lock:
 	end_creating(lower_new_dentry);
+out_drop_write:
+	ecryptfs_drop_write(new_dentry);
 	return rc;
 }
 
@@ -476,9 +494,14 @@ static int ecryptfs_symlink(const struct mnt_idmap *idmap,
 	size_t encoded_symlen;
 	struct ecryptfs_mount_crypt_stat *mount_crypt_stat = NULL;
 
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		return rc;
 	lower_dentry = ecryptfs_start_creating_dentry(dentry);
-	if (IS_ERR(lower_dentry))
-		return PTR_ERR(lower_dentry);
+	if (IS_ERR(lower_dentry)) {
+		rc = PTR_ERR(lower_dentry);
+		goto out_drop_write;
+	}
 	lower_dir = lower_dentry->d_parent->d_inode;
 
 	mount_crypt_stat = &ecryptfs_superblock_to_private(
@@ -503,6 +526,8 @@ out_lock:
 	end_creating(lower_dentry);
 	if (d_really_is_negative(dentry))
 		d_drop(dentry);
+out_drop_write:
+	ecryptfs_drop_write(dentry);
 	return rc;
 }
 
@@ -514,9 +539,14 @@ static struct dentry *ecryptfs_mkdir(const struct mnt_idmap *idmap, struct inode
 	struct dentry *lower_dir_dentry;
 	struct inode *lower_dir;
 
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		return ERR_PTR(rc);
 	lower_dentry = ecryptfs_start_creating_dentry(dentry);
-	if (IS_ERR(lower_dentry))
-		return lower_dentry;
+	if (IS_ERR(lower_dentry)) {
+		rc = PTR_ERR(lower_dentry);
+		goto out_drop_write;
+	}
 	lower_dir_dentry = dget(lower_dentry->d_parent);
 	lower_dir = lower_dir_dentry->d_inode;
 	lower_dentry = vfs_mkdir(&nop_mnt_idmap, lower_dir,
@@ -538,6 +568,8 @@ out:
 	end_creating(lower_dentry);
 	if (d_really_is_negative(dentry))
 		d_drop(dentry);
+out_drop_write:
+	ecryptfs_drop_write(dentry);
 	return ERR_PTR(rc);
 }
 
@@ -547,9 +579,14 @@ static int ecryptfs_rmdir(struct inode *dir, struct dentry *dentry)
 	struct inode *lower_dir;
 	int rc;
 
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		return rc;
 	lower_dentry = ecryptfs_start_removing_dentry(dentry);
-	if (IS_ERR(lower_dentry))
-		return PTR_ERR(lower_dentry);
+	if (IS_ERR(lower_dentry)) {
+		rc = PTR_ERR(lower_dentry);
+		goto out_drop_write;
+	}
 	lower_dir = lower_dentry->d_parent->d_inode;
 
 	rc = vfs_rmdir(&nop_mnt_idmap, lower_dir, lower_dentry, NULL);
@@ -561,6 +598,8 @@ static int ecryptfs_rmdir(struct inode *dir, struct dentry *dentry)
 	end_removing(lower_dentry);
 	if (!rc)
 		d_drop(dentry);
+out_drop_write:
+	ecryptfs_drop_write(dentry);
 	return rc;
 }
 
@@ -572,9 +611,14 @@ ecryptfs_mknod(const struct mnt_idmap *idmap, struct inode *dir,
 	struct dentry *lower_dentry;
 	struct inode *lower_dir;
 
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		return rc;
 	lower_dentry = ecryptfs_start_creating_dentry(dentry);
-	if (IS_ERR(lower_dentry))
-		return PTR_ERR(lower_dentry);
+	if (IS_ERR(lower_dentry)) {
+		rc = PTR_ERR(lower_dentry);
+		goto out_drop_write;
+	}
 	lower_dir = lower_dentry->d_parent->d_inode;
 
 	rc = vfs_mknod(&nop_mnt_idmap, lower_dir, lower_dentry, mode, dev, NULL);
@@ -589,6 +633,8 @@ out:
 	end_creating(lower_dentry);
 	if (d_really_is_negative(dentry))
 		d_drop(dentry);
+out_drop_write:
+	ecryptfs_drop_write(dentry);
 	return rc;
 }
 
@@ -619,9 +665,12 @@ ecryptfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 	rd.mnt_idmap  = &nop_mnt_idmap;
 	rd.old_parent = lower_old_dir_dentry;
 	rd.new_parent = lower_new_dir_dentry;
-	rc = start_renaming_two_dentries(&rd, lower_old_dentry, lower_new_dentry);
+	rc = ecryptfs_want_write(old_dentry);
 	if (rc)
 		return rc;
+	rc = start_renaming_two_dentries(&rd, lower_old_dentry, lower_new_dentry);
+	if (rc)
+		goto out_drop_write;
 
 	rc = vfs_rename(&rd);
 	if (rc)
@@ -634,6 +683,8 @@ ecryptfs_rename(const struct mnt_idmap *idmap, struct inode *old_dir,
 		fsstack_copy_attr_all(old_dir, d_inode(lower_old_dir_dentry));
 out_lock:
 	end_renaming(&rd);
+out_drop_write:
+	ecryptfs_drop_write(old_dentry);
 	return rc;
 }
 
@@ -721,6 +772,22 @@ upper_size_to_lower_size(struct ecryptfs_crypt_stat *crypt_stat,
 	return lower_size;
 }
 
+static int ecryptfs_notify_change(struct dentry *dentry, struct iattr *lower_ia)
+{
+	struct dentry *lower_dentry = ecryptfs_dentry_to_lower(dentry);
+	struct inode *lower_inode = d_inode(lower_dentry);
+	int rc;
+
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		return rc;
+	inode_lock(lower_inode);
+	rc = notify_change(&nop_mnt_idmap, lower_dentry, lower_ia, NULL);
+	inode_unlock(lower_inode);
+	ecryptfs_drop_write(dentry);
+	return rc;
+}
+
 /**
  * __ecryptfs_truncate
  * @dentry: The ecryptfs layer dentry
@@ -735,7 +802,6 @@ upper_size_to_lower_size(struct ecryptfs_crypt_stat *crypt_stat,
  */
 static int __ecryptfs_truncate(struct dentry *dentry, const struct iattr *ia)
 {
-	struct dentry *lower_dentry = ecryptfs_dentry_to_lower(dentry);
 	struct inode *inode = d_inode(dentry);
 	struct ecryptfs_crypt_stat *crypt_stat;
 	loff_t i_size = i_size_read(inode);
@@ -831,9 +897,7 @@ static int __ecryptfs_truncate(struct dentry *dentry, const struct iattr *ia)
 	lower_ia.ia_size = lower_size_after_truncate;
 set_size:
 	lower_ia.ia_valid |= ATTR_SIZE;
-	inode_lock(d_inode(lower_dentry));
-	rc = notify_change(&nop_mnt_idmap, lower_dentry, &lower_ia, NULL);
-	inode_unlock(d_inode(lower_dentry));
+	rc = ecryptfs_notify_change(dentry, &lower_ia);
 out:
 	ecryptfs_put_lower_file(inode);
 	return rc;
@@ -884,7 +948,6 @@ static int ecryptfs_setattr(const struct mnt_idmap *idmap,
 			    struct dentry *dentry, struct iattr *ia)
 {
 	struct inode *inode = d_inode(dentry);
-	struct dentry *lower_dentry = ecryptfs_dentry_to_lower(dentry);
 	struct inode *lower_inode = ecryptfs_inode_to_lower(inode);
 	struct ecryptfs_crypt_stat *crypt_stat;
 	int rc;
@@ -939,11 +1002,7 @@ static int ecryptfs_setattr(const struct mnt_idmap *idmap,
 		struct iattr lower_ia;
 
 		ecryptfs_iattr_to_lower(&lower_ia, ia);
-
-		inode_lock(d_inode(lower_dentry));
-		rc = notify_change(&nop_mnt_idmap, lower_dentry, &lower_ia,
-				NULL);
-		inode_unlock(d_inode(lower_dentry));
+		rc = ecryptfs_notify_change(dentry, &lower_ia);
 	}
 out:
 	fsstack_copy_attr_all(inode, lower_inode);
@@ -1011,9 +1070,13 @@ ecryptfs_setxattr(struct dentry *dentry, struct inode *inode,
 		rc = -EOPNOTSUPP;
 		goto out;
 	}
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		goto out;
 	inode_lock(lower_inode);
 	rc = __vfs_setxattr_locked(&nop_mnt_idmap, lower_dentry, name, value, size, flags, NULL);
 	inode_unlock(lower_inode);
+	ecryptfs_drop_write(dentry);
 	if (!rc && inode)
 		fsstack_copy_attr_all(inode, lower_inode);
 out:
@@ -1077,9 +1140,13 @@ static int ecryptfs_removexattr(struct dentry *dentry, struct inode *inode,
 		rc = -EOPNOTSUPP;
 		goto out;
 	}
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		goto out;
 	inode_lock(lower_inode);
 	rc = __vfs_removexattr(&nop_mnt_idmap, lower_dentry, name);
 	inode_unlock(lower_inode);
+	ecryptfs_drop_write(dentry);
 out:
 	return rc;
 }
@@ -1095,7 +1162,11 @@ static int ecryptfs_fileattr_set(const struct mnt_idmap *idmap,
 	struct dentry *lower_dentry = ecryptfs_dentry_to_lower(dentry);
 	int rc;
 
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		return rc;
 	rc = vfs_fileattr_set(&nop_mnt_idmap, lower_dentry, fa);
+	ecryptfs_drop_write(dentry);
 	fsstack_copy_attr_all(d_inode(dentry), d_inode(lower_dentry));
 
 	return rc;
@@ -1116,8 +1187,12 @@ static int ecryptfs_set_acl(const struct mnt_idmap *idmap,
 	struct dentry *lower_dentry = ecryptfs_dentry_to_lower(dentry);
 	struct inode *lower_inode = d_inode(lower_dentry);
 
+	rc = ecryptfs_want_write(dentry);
+	if (rc)
+		return rc;
 	rc = vfs_set_acl(&nop_mnt_idmap, lower_dentry,
 			 posix_acl_xattr_name(type), acl);
+	ecryptfs_drop_write(dentry);
 	if (!rc)
 		fsstack_copy_attr_all(d_inode(dentry), lower_inode);
 	return rc;

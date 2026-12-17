@@ -103,6 +103,7 @@ extern void irq_startup_managed(struct irq_desc *desc);
 extern void irq_shutdown(struct irq_desc *desc);
 extern void irq_shutdown_and_deactivate(struct irq_desc *desc);
 extern void irq_disable(struct irq_desc *desc);
+extern void irq_disable_noflush(struct irq_desc *desc);
 extern void irq_percpu_enable(struct irq_desc *desc, unsigned int cpu);
 extern void irq_percpu_disable(struct irq_desc *desc, unsigned int cpu);
 extern void mask_irq(struct irq_desc *desc);
@@ -158,6 +159,12 @@ static inline void irq_proc_update_valid(struct irq_desc *desc) { }
 #endif
 
 struct irq_desc *irq_find_desc_at_or_after(unsigned int offset);
+struct irq_desc *irq_get_next_desc(unsigned int offset);
+
+/* sparse_irq_lock must be held across the walk */
+#define for_each_active_irq_desc(desc)					\
+	for (desc = irq_get_next_desc(0); desc;				\
+	     desc = irq_get_next_desc(irq_desc_get_irq(desc) + 1))
 
 extern bool irq_can_set_affinity_usr(unsigned int irq);
 

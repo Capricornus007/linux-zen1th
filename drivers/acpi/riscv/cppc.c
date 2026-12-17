@@ -115,10 +115,10 @@ int cpc_read_ffh(int cpu, struct cpc_reg *reg, u64 *val)
 			sbi_cppc_read(&data);
 		} else {
 			ret = smp_call_function_single(cpu, sbi_cppc_read, &data, 1);
+			if (ret)
+				return ret;
 		}
 
-		if (ret)
-			return ret;
 		if (data.ret.error)
 			return sbi_err_map_linux_errno(data.ret.error);
 
@@ -135,10 +135,10 @@ int cpc_read_ffh(int cpu, struct cpc_reg *reg, u64 *val)
 			cppc_ffh_csr_read(&data);
 		} else {
 			ret = smp_call_function_single(cpu, cppc_ffh_csr_read, &data, 1);
+			if (ret)
+				return ret;
 		}
 
-		if (ret)
-			return ret;
 		if (data.ret.error)
 			return data.ret.error;
 

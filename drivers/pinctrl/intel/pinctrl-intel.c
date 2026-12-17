@@ -1334,19 +1334,6 @@ static void intel_gpio_irq_init(struct intel_pinctrl *pctrl)
 	}
 }
 
-static int intel_gpio_irq_init_hw(struct gpio_chip *gc)
-{
-	struct intel_pinctrl *pctrl = gpiochip_get_data(gc);
-
-	/*
-	 * Make sure the interrupt lines are in a proper state before
-	 * further configuration.
-	 */
-	intel_gpio_irq_init(pctrl);
-
-	return 0;
-}
-
 /**
  * intel_gpio_add_pin_ranges - add GPIO pin ranges for all groups in all communities
  * @gc: GPIO chip structure
@@ -1404,6 +1391,16 @@ static int intel_gpio_probe(struct intel_pinctrl *pctrl, int irq)
 	pctrl->irq = irq;
 
 	/*
+	 * Firmware may leave GPIO interrupts enabled and pending, e.g. across
+	 * a warm reboot. Mask and clear them before requesting the interrupt:
+	 * the IRQ domain does not exist until the GPIO chip is registered, so
+	 * the handler cannot dispatch them to the right IRQ yet. Doing this
+	 * from ->init_hw() would be too late, as it is only called when the
+	 * GPIO chip is registered, after the interrupt has been requested.
+	 */
+	intel_gpio_irq_init(pctrl);
+
+	/*
 	 * On some platforms several GPIO controllers share the same interrupt
 	 * line.
 	 */
@@ -1421,7 +1418,6 @@ static int intel_gpio_probe(struct intel_pinctrl *pctrl, int irq)
 	girq->num_parents = 0;
 	girq->default_type = IRQ_TYPE_NONE;
 	girq->handler = handle_bad_irq;
-	girq->init_hw = intel_gpio_irq_init_hw;
 
 	ret = devm_gpiochip_add_data(pctrl->dev, &pctrl->chip, pctrl);
 	if (ret)
@@ -1553,7 +1549,7 @@ static int intel_pinctrl_probe_pwm(struct intel_pinctrl *pctrl,
 				   unsigned short capability_offset)
 {
 	static const struct pwm_lpss_boardinfo info = {
-		.clk_rate = 19200000,
+		.clk_rate = 32768,
 		.npwm = 1,
 		.base_unit_bits = 22,
 	};
@@ -1890,6 +1886,12 @@ static void intel_restore_hostown(struct intel_pinctrl *pctrl, unsigned int c,
 
 	for_each_requested_gpio_in_range(&pctrl->chip, i, padgrp->gpio_base, padgrp->size, dummy)
 		requested |= BIT(i);
+
+	/* Lines used as interrupts are not requested, but are saved and restored too */
+	for (i = 0; i < padgrp->size; i++) {
+		if (gpiochip_line_is_irq(&pctrl->chip, padgrp->gpio_base + i))
+			requested |= BIT(i);
+	}
 
 	if (!intel_gpio_update_reg(base + gpp * 4, requested, saved))
 		return;

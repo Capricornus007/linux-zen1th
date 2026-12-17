@@ -930,11 +930,12 @@ static int get_mountpoint(struct dentry *dentry, struct pinned_mountpoint *m)
 	bool found;
 	int ret;
 
+	rwsem_assert_held_write(&namespace_sem);
+
 	if (d_mountpoint(dentry)) {
 		/* might be worth a WARN_ON() */
 		if (d_unlinked(dentry))
 			return -ENOENT;
-mountpoint:
 		read_seqlock_excl(&mount_lock);
 		found = lookup_mountpoint(dentry, m);
 		read_sequnlock_excl(&mount_lock);
@@ -942,17 +943,16 @@ mountpoint:
 			return 0;
 	}
 
-	if (!mp)
-		mp = kmalloc_obj(struct mountpoint);
+	mp = kmalloc_obj(struct mountpoint);
 	if (!mp)
 		return -ENOMEM;
 
 	/* Exactly one processes may set d_mounted */
 	ret = d_set_mounted(dentry);
 
-	/* Someone else set d_mounted? */
-	if (ret == -EBUSY)
-		goto mountpoint;
+	/* Only we set DCACHE_MOUNTED and namespace_sem is held. */
+	if (WARN_ON_ONCE(ret == -EBUSY))
+		return -ENOENT;
 
 	/* The dentry is not available as a mountpoint? */
 	if (ret)
@@ -973,18 +973,13 @@ mountpoint:
 /*
  * vfsmount lock must be held.  Additionally, the caller is responsible
  * for serializing calls for given disposal list.
- *
- * A removed name keeps DCACHE_MOUNTED so that a walk which found the
- * name earlier continues walking mounts and fails. The bit dies with the
- * dentry or in d_delete().
  */
 static void maybe_free_mountpoint(struct mountpoint *mp, struct list_head *list)
 {
 	if (hlist_empty(&mp->m_list) && hlist_empty(&mp->m_covers)) {
 		struct dentry *dentry = mp->m_dentry;
 		spin_lock(&dentry->d_lock);
-		if (!cant_mount(dentry))
-			dentry->d_flags &= ~DCACHE_MOUNTED;
+		dentry->d_flags &= ~DCACHE_MOUNTED;
 		spin_unlock(&dentry->d_lock);
 		dput_to_list(dentry, list);
 		hlist_del(&mp->m_hash);
@@ -1825,6 +1820,16 @@ int may_umount(struct vfsmount *mnt)
 EXPORT_SYMBOL(may_umount);
 
 #ifdef CONFIG_FSNOTIFY
+void __mnt_notify_add(struct mount *m)
+{
+	/* Optimize the case where there are no watches */
+	if ((m->mnt_ns && rcu_access_pointer(m->mnt_ns->n_fsnotify_marks)) ||
+	    (m->prev_ns && rcu_access_pointer(m->prev_ns->n_fsnotify_marks)))
+		list_add_tail(&m->to_notify, &notify_list);
+	else
+		m->prev_ns = m->mnt_ns;
+}
+
 static void mnt_notify(struct mount *p)
 {
 	if (!p->prev_ns && p->mnt_ns) {
@@ -2150,8 +2155,17 @@ void __detach_mounts(struct dentry *dentry)
 	if (!lookup_mountpoint(dentry, &mp))
 		return;
 
-	/* the name goes first, what covered it goes second */
-	d_drop(dentry);
+	/*
+	 * The name goes first, what covered it goes second. A walk that
+	 * found a removed name before won't find the mounts anymore and
+	 * DCACHE_UNCOVERED makes it fail instead of stepping onto what
+	 * they covered.
+	 */
+	spin_lock(&dentry->d_lock);
+	if (removed)
+		dentry->d_flags |= DCACHE_UNCOVERED;
+	__d_drop(dentry);
+	spin_unlock(&dentry->d_lock);
 	event++;
 	/* the mounts after the pin still need a look */
 	while ((node = mp.node.next)) {

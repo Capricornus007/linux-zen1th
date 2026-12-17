@@ -10,8 +10,8 @@
 #define _ZRAM_DRV_H_
 
 #include <asm/byteorder.h>
-#include <asm/local64.h>
 #include <linux/rwsem.h>
+#include <linux/u64_stats_sync.h>
 #include <linux/zsmalloc.h>
 
 #include "zcomp.h"
@@ -104,7 +104,8 @@ enum zram_pcpu_stat {
 };
 
 struct zram_pcpu_stats {
-	local64_t stat[NR_ZRAM_PCPU_STATS];
+	struct u64_stats_sync syncp;
+	s64 stat[NR_ZRAM_PCPU_STATS];
 };
 
 struct zram_stats {

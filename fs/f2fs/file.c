@@ -86,7 +86,12 @@ static int f2fs_zero_post_eof_page(struct inode *inode,
 	if (lock)
 		filemap_invalidate_unlock(inode->i_mapping);
 
-	if (!writeback)
+	/*
+	 * Don't zero post-EOF data of atomic file via the original inode, its
+	 * last block may hold uncommitted data, and atomic data will be
+	 * committed from cow_inode.
+	 */
+	if (!writeback || f2fs_is_atomic_file(inode))
 		return 0;
 
 	return do_zero_post_eof_page(inode, new_size);
@@ -403,6 +408,7 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 	int ret = 0;
 	enum cp_reason_type cp_reason = 0;
 	unsigned int seq_id = 0;
+	bool has_append;
 
 	if (unlikely(f2fs_readonly(inode->i_sb)))
 		return 0;
@@ -423,6 +429,21 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 		return ret;
 	}
 
+	has_append = is_inode_flag_set(inode, FI_APPEND_WRITE) ||
+		     f2fs_exist_written_data(sbi, ino, APPEND_INO);
+
+	/*
+	 * for OPU case, during fsync(), node can be persisted before
+	 * data when lower device doesn't support write barrier, result
+	 * in data corruption after SPO.
+	 * So for strict fsync mode, force to use atomic write semantics
+	 * to keep write order in between data/node and last node to
+	 * avoid potential data corruption.
+	 */
+	if (!atomic && has_append &&
+	    F2FS_OPTION(sbi).fsync_mode == FSYNC_MODE_STRICT)
+		atomic = true;
+
 	/* if the inode is dirty, let's recover all the time */
 	if (!f2fs_skip_inode_update(inode, datasync)) {
 		f2fs_write_inode(inode, NULL);
@@ -432,8 +453,7 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 	/*
 	 * if there is no written data, don't waste time to write recovery info.
 	 */
-	if (!is_inode_flag_set(inode, FI_APPEND_WRITE) &&
-			!f2fs_exist_written_data(sbi, ino, APPEND_INO)) {
+	if (!has_append) {
 
 		/* it may call write_inode just prior to fsync */
 		if (need_inode_page_update(sbi, ino))
@@ -443,18 +463,6 @@ static int f2fs_do_sync_file(struct file *file, loff_t start, loff_t end,
 				f2fs_exist_written_data(sbi, ino, UPDATE_INO))
 			goto flush_out;
 		goto out;
-	} else {
-		/*
-		 * for OPU case, during fsync(), node can be persisted before
-		 * data when lower device doesn't support write barrier, result
-		 * in data corruption after SPO.
-		 * So for strict fsync mode, force to use atomic write semantics
-		 * to keep write order in between data/node and last node to
-		 * avoid potential data corruption.
-		 */
-		if (F2FS_OPTION(sbi).fsync_mode ==
-				FSYNC_MODE_STRICT && !atomic)
-			atomic = true;
 	}
 go_write:
 	/*
@@ -1279,6 +1287,14 @@ int f2fs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 				F2FS_BLK_TO_BYTES(sbi, CAP_BLKS_PER_SEC(sbi))))
 				return -EINVAL;
 		}
+
+		/*
+		 * Shrinking an atomic file would change the original inode,
+		 * which can't be rolled back by abort, as for fallocate().
+		 */
+		if (f2fs_is_atomic_file(inode) &&
+		    attr->ia_size < i_size_read(inode))
+			return -EOPNOTSUPP;
 	}
 
 	if (is_quota_modification(idmap, inode, attr)) {
@@ -1338,7 +1354,12 @@ int f2fs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
 		}
 		truncate_setsize(inode, attr->ia_size);
 
-		if (attr->ia_size <= old_size)
+		/*
+		 * Nothing to truncate for an atomic file w/ the same size, and
+		 * f2fs_truncate() would change the original inode.
+		 */
+		if (attr->ia_size < old_size ||
+		    (attr->ia_size == old_size && !f2fs_is_atomic_file(inode)))
 			err = f2fs_truncate(inode);
 		/*
 		 * do not trim all blocks after i_size if target size is
@@ -1377,6 +1398,22 @@ err_out:
 	return err;
 }
 
+/*
+ * f2fs_dirty_inode() doesn't block, so timestamps can be updated for
+ * IOCB_NOWAIT as well, generic_update_time() refuses that for any
+ * filesystem w/ ->dirty_inode.
+ */
+static int f2fs_file_update_time(struct inode *inode,
+				 enum fs_update_time type, unsigned int flags)
+{
+	int dirty = inode_update_time(inode, type, flags);
+
+	if (dirty <= 0)
+		return dirty;
+	__mark_inode_dirty(inode, dirty);
+	return 0;
+}
+
 const struct inode_operations f2fs_file_inode_operations = {
 	.getattr	= f2fs_getattr,
 	.setattr	= f2fs_setattr,
@@ -1386,6 +1423,7 @@ const struct inode_operations f2fs_file_inode_operations = {
 	.fiemap		= f2fs_fiemap,
 	.fileattr_get	= f2fs_fileattr_get,
 	.fileattr_set	= f2fs_fileattr_set,
+	.update_time	= f2fs_file_update_time,
 };
 
 static int fill_zero(struct inode *inode, pgoff_t bidx,
@@ -1958,7 +1996,13 @@ static int f2fs_zero_range(struct inode *inode, loff_t offset, loff_t len,
 	if (ret)
 		return ret;
 
-	ret = f2fs_zero_post_eof_page(inode, offset + len, true, false);
+	/*
+	 * If i_size will be extended, zero post-EOF data in the last page
+	 * and write it back, so that stale data in range of [i_size, offset)
+	 * won't be exposed after i_size is extended.
+	 */
+	ret = f2fs_zero_post_eof_page(inode, offset + len, true,
+				      !(mode & FALLOC_FL_KEEP_SIZE));
 	if (ret)
 		return ret;
 
@@ -2606,6 +2650,11 @@ static int f2fs_ioc_start_atomic_write(struct file *filp, bool truncate)
 		return ret;
 
 	inode_lock(inode);
+
+	if (truncate && (IS_IMMUTABLE(inode) || IS_APPEND(inode))) {
+		ret = -EPERM;
+		goto out;
+	}
 
 	if (!f2fs_disable_compressed_file(inode) ||
 			f2fs_is_pinned_file(inode)) {
@@ -3523,6 +3572,12 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 			goto out;
 	}
 
+	if (IS_IMMUTABLE(src) || IS_APPEND(src) ||
+		IS_IMMUTABLE(dst) || IS_APPEND(dst)) {
+		ret = -EPERM;
+		goto out_unlock;
+	}
+
 	if (f2fs_compressed_file(src) || f2fs_compressed_file(dst) ||
 		f2fs_is_pinned_file(src) || f2fs_is_pinned_file(dst)) {
 		ret = -EOPNOTSUPP;
@@ -3590,10 +3645,11 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 	filemap_invalidate_lock_two(src->i_mapping, dst->i_mapping);
 
 	/*
-	 * Zero the cached data past the old EOF of dst, such as mmap stores
-	 * past EOF, before the move extends dst over it.
+	 * Zero post-EOF data in dst's last block and write it back, so that
+	 * stale data on disk won't be exposed once dst is extended, even if
+	 * src has a hole there and dst's block is kept.
 	 */
-	ret = f2fs_zero_post_eof_page(dst, dst_end, false, false);
+	ret = f2fs_zero_post_eof_page(dst, dst_end, false, true);
 	if (ret)
 		goto out_inval;
 
@@ -3968,6 +4024,9 @@ static int f2fs_ioc_set_pin_file(struct file *filp, unsigned long arg)
 	if (!pin && IS_DEVICE_ALIASING(inode))
 		return -EOPNOTSUPP;
 
+	if (inode_permission(file_mnt_idmap(filp), inode, MAY_WRITE))
+		return -EACCES;
+
 	ret = mnt_want_write_file(filp);
 	if (ret)
 		return ret;
@@ -4128,7 +4187,7 @@ static int f2fs_ioc_reserve_dev_alias(struct file *filp)
 	f2fs_reset_gc_victim_resource(sbi, start, end);
 
 	/* Move out cursegs from the target range */
-	for (type = CURSEG_HOT_DATA; type < NR_CURSEG_PERSIST_TYPE; type++) {
+	for (type = CURSEG_HOT_DATA; type < NR_CURSEG_TYPE; type++) {
 		err = f2fs_allocate_segment_for_resize(sbi, type, start, end);
 		if (err)
 			goto out_gc_unlock;
@@ -4549,6 +4608,9 @@ static int f2fs_release_compress_blocks(struct file *filp, unsigned long arg)
 	if (f2fs_readonly(sbi->sb))
 		return -EROFS;
 
+	if (inode_permission(file_mnt_idmap(filp), inode, MAY_WRITE))
+		return -EACCES;
+
 	ret = mnt_want_write_file(filp);
 	if (ret)
 		return ret;
@@ -4744,6 +4806,9 @@ static int f2fs_reserve_compress_blocks(struct file *filp, unsigned long arg)
 	if (f2fs_readonly(sbi->sb))
 		return -EROFS;
 
+	if (inode_permission(file_mnt_idmap(filp), inode, MAY_WRITE))
+		return -EACCES;
+
 	ret = mnt_want_write_file(filp);
 	if (ret)
 		return ret;
@@ -4895,6 +4960,11 @@ static int f2fs_sec_trim_file(struct file *filp, unsigned long arg)
 	if (ret)
 		return ret;
 	inode_lock(inode);
+
+	if (IS_IMMUTABLE(inode) || IS_APPEND(inode)) {
+		ret = -EPERM;
+		goto err;
+	}
 
 	if (f2fs_is_atomic_file(inode) || f2fs_compressed_file(inode) ||
 			range.start >= inode->i_size) {
@@ -5716,15 +5786,24 @@ static ssize_t f2fs_write_checks(struct kiocb *iocb, struct iov_iter *from)
 	if (count <= 0)
 		return count;
 
-	err = file_modified(file);
-	if (err)
-		return err;
+	/*
+	 * No-wait direct write can't extend i_size, see f2fs_dio_write_iter(),
+	 * so back off before f2fs_zero_post_eof_page(), which may block.
+	 */
+	if ((iocb->ki_flags & IOCB_NOWAIT) &&
+	    iocb->ki_pos + count > i_size_read(inode))
+		return -EAGAIN;
 
 	err = f2fs_zero_post_eof_page(inode,
 		iocb->ki_pos + iov_iter_count(from), true, true);
 	if (err)
 		return err;
-	return count;
+	/*
+	 * Do it after zeroing post-EOF data, so that a failed write won't
+	 * update timestamps or remove suid/sgid.
+	 */
+	err = kiocb_modified(iocb);
+	return err ? err : count;
 }
 
 /*
@@ -5744,6 +5823,10 @@ static int f2fs_preallocate_blocks(struct kiocb *iocb, struct iov_iter *iter,
 	struct f2fs_map_blocks map = {};
 	int flag;
 	int ret;
+
+	/* atomic write reserves blocks in COW inode in ->write_begin() */
+	if (f2fs_is_atomic_file(inode))
+		return 0;
 
 	/* If it will be an out-of-place direct write, don't bother. */
 	if (dio && f2fs_lfs_mode(sbi))
@@ -5882,7 +5965,8 @@ static void f2fs_dio_write_submit_io(const struct iomap_iter *iter,
 {
 	struct inode *inode = iter->inode;
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
-	struct kiocb *iocb = iter->private;
+	struct f2fs_dio_write *dio_write = iter->private;
+	struct kiocb *iocb = dio_write->iocb;
 	enum log_type type = f2fs_rw_hint_to_seg_type(sbi, inode->i_write_hint);
 	enum temp_type temp = f2fs_get_segment_temp(sbi, type);
 
@@ -5920,6 +6004,7 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 	struct f2fs_inode_info *fi = F2FS_I(inode);
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
 	const bool do_opu = f2fs_lfs_mode(sbi);
+	struct f2fs_dio_write dio_write = { .iocb = iocb };
 	const loff_t pos = iocb->ki_pos;
 	const ssize_t count = iov_iter_count(from);
 	unsigned int dio_flags;
@@ -5970,7 +6055,7 @@ static ssize_t f2fs_dio_write_iter(struct kiocb *iocb, struct iov_iter *from,
 	if (pos + count > inode->i_size)
 		dio_flags |= IOMAP_DIO_FORCE_WAIT;
 	dio = __iomap_dio_rw(iocb, from, f2fs_iomap_next,
-			     &f2fs_iomap_dio_write_ops, dio_flags, iocb, 0);
+			     &f2fs_iomap_dio_write_ops, dio_flags, &dio_write, 0);
 	if (IS_ERR_OR_NULL(dio)) {
 		ret = PTR_ERR_OR_ZERO(dio);
 		if (ret == -ENOTBLK)

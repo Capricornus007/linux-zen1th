@@ -294,7 +294,6 @@ void __bpf_prog_free(struct bpf_prog *fp)
 		mutex_destroy(&fp->aux->used_maps_mutex);
 		mutex_destroy(&fp->aux->dst_mutex);
 		kfree(fp->aux->poke_tab);
-		free_percpu(fp->aux->timed_may_goto);
 		kfree(fp->aux);
 	}
 	free_percpu(fp->stats);
@@ -944,6 +943,23 @@ static const struct latch_tree_ops bpf_tree_ops = {
 	.comp	= bpf_tree_comp,
 };
 
+static int bpf_tree_comp_start(void *key, struct latch_tree_node *n)
+{
+	unsigned long addr = (unsigned long)key;
+	unsigned long start = bpf_get_ksym_start(n);
+
+	if (addr < start)
+		return -1;
+	if (addr > start)
+		return 1;
+	return 0;
+}
+
+static const struct latch_tree_ops bpf_tree_start_ops = {
+	.less	= bpf_tree_less,
+	.comp	= bpf_tree_comp_start,
+};
+
 static DEFINE_SPINLOCK(bpf_lock);
 static LIST_HEAD(bpf_kallsyms);
 static struct latch_tree_root bpf_tree __cacheline_aligned;
@@ -1108,28 +1124,44 @@ out:
 	return e;
 }
 
-int bpf_get_kallsym(unsigned int symnum, unsigned long *value, char *type,
-		    char *sym)
+int bpf_get_kallsym(struct bpf_kallsym_cursor *cursor, loff_t pos,
+		    bool first, unsigned long *value, char *type, char *sym)
 {
+	struct latch_tree_node *node;
+	unsigned long addr = 0;
 	struct bpf_ksym *ksym;
-	unsigned int it = 0;
 	int ret = -ERANGE;
 
 	if (!bpf_jit_kallsyms_enabled())
 		return ret;
 
-	rcu_read_lock();
-	list_for_each_entry_rcu(ksym, &bpf_kallsyms, lnode) {
-		if (it++ != symnum)
-			continue;
+	/* Start at zero for the first position, otherwise resume the walk. */
+	if (first)
+		goto lookup_ready;
 
-		strscpy(sym, ksym->name, KSYM_NAME_LEN);
-
-		*value = ksym->start;
-		*type  = BPF_SYM_ELF_TYPE;
-
-		ret = 0;
+	addr = cursor->addr;
+	switch (pos - cursor->pos) {
+	case 0: /* Retry the saved address. */
 		break;
+	case 1: /* Select a start address strictly after the saved one. */
+		/* Wraparound impossible, BPF JIT symbols always < ULONG_MAX. */
+		addr++;
+		break;
+	default:
+		return -ERANGE;
+	}
+
+lookup_ready:
+	rcu_read_lock();
+	node = latch_tree_find_ge((void *)addr, &bpf_tree, &bpf_tree_start_ops);
+	if (node) {
+		ksym = container_of(node, struct bpf_ksym, tnode);
+		strscpy(sym, ksym->name, KSYM_NAME_LEN);
+		cursor->pos = pos;
+		cursor->addr = ksym->start;
+		*value = cursor->addr;
+		*type  = BPF_SYM_ELF_TYPE;
+		ret = 0;
 	}
 	rcu_read_unlock();
 
@@ -2027,6 +2059,16 @@ bool bpf_insn_fault_unwinds(const struct bpf_verifier_env *env, const struct bpf
 	return env->insn_aux_data[insn_idx].fault_unwinds;
 }
 
+bool bpf_insn_maybe_misaligned(const struct bpf_verifier_env *env, const struct bpf_prog *prog,
+			       int insn_idx)
+{
+	/* sanitize_dead_code() can replace a marked insn with a jump */
+	if (!env || BPF_CLASS(prog->insnsi[insn_idx].code) != BPF_STX)
+		return false;
+	insn_idx += prog->aux->subprog_start;
+	return env->insn_aux_data[insn_idx].maybe_misaligned;
+}
+
 /* The first insn of the landing pad of @prog that releases nothing, or 0 if it has none */
 int bpf_prog_fault_pad(const struct bpf_verifier_env *env, const struct bpf_prog *prog)
 {
@@ -2043,6 +2085,17 @@ u16 bpf_out_stack_arg_cnt(const struct bpf_verifier_env *env, const struct bpf_p
 		return 0;
 	sub = &env->subprog_info[prog->aux->func_idx];
 	return sub->stack_arg_cnt - bpf_in_stack_arg_cnt(sub);
+}
+
+/* The function that has the type of main prog @prog. NULL if all progs have that type. */
+void *bpf_prog_cfi_stub(struct bpf_verifier_env *env, const struct bpf_prog *prog)
+{
+	const struct bpf_prog_aux *aux;
+
+	if (!env || bpf_is_subprog(prog) || !bpf_prog_has_args(env->prog))
+		return NULL;
+	aux = bpf_subprog_main_prog(env, prog->aux->func_idx)->aux;
+	return *(void **)(aux->st_ops->cfi_stubs + aux->attach_st_ops_member_off);
 }
 #endif /* CONFIG_BPF_JIT */
 
@@ -3074,7 +3127,7 @@ static bool bpf_prog_select_interpreter(struct bpf_prog *fp)
 
 /*
  * Whether a function has an insn that works with the arena base, which a JIT
- * sets up in the prologue when bpf_prog_uses_arena_insns() says so. Decided on
+ * sets up in the prologue when bpf_prog_sets_arena_base() says so. Decided on
  * the final insns of the function: an access through an arena pointer has been
  * rewritten to a BPF_PROBE_MEM32 form by then, a cast to the user address
  * space keeps BPF_ADDR_SPACE_CAST, and a kfunc call with an __arena argument,
@@ -3962,6 +4015,22 @@ u32 bpf_jit_place_args(const struct bpf_jit_arg_abi *abi,
 	return slot;
 }
 
+/* Are the arguments of a C function where a BPF function has its own? */
+bool bpf_jit_has_native_args(const struct btf_func_model *fm)
+{
+	const struct bpf_jit_arg_abi *abi = bpf_jit_arg_abi();
+	u8 pos_of_slot[MAX_BPF_FUNC_ARG_SLOTS];
+	u32 nslots, i;
+
+	if (!abi)
+		return false;
+	nslots = bpf_jit_place_args(abi, fm, pos_of_slot);
+	for (i = 0; i < nslots; i++)
+		if (pos_of_slot[i] != i)
+			return false;
+	return true;
+}
+
 u32 bpf_jit_plan_arg_moves(const struct bpf_jit_arg_abi *abi,
 			   const struct btf_func_model *fm,
 			   struct bpf_jit_arg_move *moves)
@@ -4117,6 +4186,11 @@ bool __weak bpf_jit_supports_timed_may_goto(void)
 	return false;
 }
 
+bool __weak bpf_jit_supports_may_goto_insn(void)
+{
+	return false;
+}
+
 u64 __weak arch_bpf_timed_may_goto(void)
 {
 	return 0;
@@ -4133,6 +4207,25 @@ static noinline void bpf_prog_report_may_goto_violation(void)
 		return;
 	bpf_stream_stage(ss, prog, BPF_STDERR, ({
 		bpf_stream_printk(ss, "ERROR: Timeout detected for may_goto instruction\n");
+		bpf_stream_dump_stack(ss);
+	}));
+#endif
+}
+
+/* The atomic insn at @ip took a fault and is skipped */
+void bpf_prog_report_misaligned(unsigned long ip)
+{
+#ifdef CONFIG_BPF_SYSCALL
+	struct bpf_stream_stage ss;
+	struct bpf_prog *prog;
+
+	guard(rcu)();
+	prog = bpf_prog_ksym_find(ip);
+	if (!prog)
+		return;
+	prog = bpf_prog_find_main(prog);
+	bpf_stream_stage(ss, prog, BPF_STDERR, ({
+		bpf_stream_printk(ss, "ERROR: Misaligned or invalid atomic access\n");
 		bpf_stream_dump_stack(ss);
 	}));
 #endif
@@ -4163,7 +4256,7 @@ u64 bpf_prog_report_recursion(void)
  * that has ->cancelled() gets the call, see pad_reports() in pads.c. It runs in the context of the
  * program, with the locks of the kernel code that called the program.
  */
-u64 bpf_prog_report_cancelled(struct bpf_prog_aux *aux)
+BPF_CALL_1(bpf_prog_report_cancelled, struct bpf_prog_aux *, aux)
 {
 	aux->st_ops->cancelled(aux->prog);
 	return 0;
@@ -4198,66 +4291,28 @@ void bpf_prog_cancelled_to_kernel(unsigned long ip)
 		st_ops->cancelled(prog);
 }
 
-u64 bpf_check_timed_may_goto(struct bpf_timed_may_goto *p)
+/* The count in @state ran out. Bit 1 of the state is 2^22 ns. The time slice is 256 ms. */
+u64 bpf_may_goto_slowpath(u64 state)
 {
-	u64 time = ktime_get_mono_fast_ns();
+	u32 mask = BPF_MAY_GOTO_CNT_ONE - 1, start = state & mask, now;
 
-	/* Populate the timestamp for this stack frame, and refresh count. */
-	if (!p->timestamp) {
-		p->timestamp = time;
-		return BPF_MAX_TIMED_LOOPS;
-	}
-	/*
-	 * Check if we've exhausted our time slice, and zero count. An invocation that preempted
-	 * this one after the clock was read could have stored a later timestamp.
-	 */
-	if (unlikely((s64)(time - p->timestamp) >= (s64)(NSEC_PER_SEC / 4))) {
-		bpf_prog_report_may_goto_violation();
-		return 0;
-	}
-	/* Refresh the count for the stack frame. */
-	return BPF_MAX_TIMED_LOOPS;
+	if (state & BPF_MAY_GOTO_EXPIRED)
+		return BPF_MAY_GOTO_EXPIRED;
+	now = (ktime_get_mono_fast_ns() >> 22 << 1) & mask;
+	if (!start)
+		return BPF_MAY_GOTO_INIT_STATE | now;
+	/* Both times are rounded down. The clock of another cpu can be one step behind. */
+	if (((now - start + 2) & mask) < (((NSEC_PER_SEC / 4) >> 22) + 3) << 1)
+		return BPF_MAY_GOTO_INIT_STATE | start;
+	bpf_prog_report_may_goto_violation();
+	return BPF_MAY_GOTO_EXPIRED;
 }
 
-/*
- * The main prog sets count and timestamp in its first insns. A call of an async callback is an
- * invocation of its own too, but it can interrupt an invocation of the prog on this cpu, or go on
- * next to one that is preempted. So its caller sets count and timestamp, and puts the old ones
- * back at the end. Not when another invocation has set them in the meantime: they are for that
- * one now.
- * The caller has disabled migration.
- */
-void bpf_timed_may_goto_save(const struct bpf_prog *prog, struct bpf_timed_may_goto *saved)
+/* A report is too slow for BPF_MAX_TIMED_LOOPS trips. The next may_goto reads the clock. */
+void bpf_may_goto_clear_cnt(const struct bpf_prog *prog)
 {
-	struct bpf_timed_may_goto *cur;
-
-	if (!prog->aux->timed_may_goto)
-		return;
-	cur = this_cpu_ptr(prog->aux->timed_may_goto);
-	*saved = *cur;
-	cur->count = BPF_MAX_TIMED_LOOPS;
-	cur->timestamp = 0;
-	cur->owner = saved;
-}
-
-void bpf_timed_may_goto_restore(const struct bpf_prog *prog, struct bpf_timed_may_goto *saved)
-{
-	struct bpf_timed_may_goto *cur;
-
-	if (!prog->aux->timed_may_goto)
-		return;
-	cur = this_cpu_ptr(prog->aux->timed_may_goto);
-	if (cur->owner == saved)
-		*cur = *saved;
-}
-
-/* A walk of the stack is too long for BPF_MAX_TIMED_LOOPS trips. The next one looks at the time. */
-void bpf_timed_may_goto_check_time(const struct bpf_prog *prog)
-{
-	struct bpf_timed_may_goto __percpu *tmg = prog->aux->main_prog_aux->timed_may_goto;
-
-	if (tmg && this_cpu_read(tmg->count))
-		this_cpu_write(tmg->count, 1);
+	if (prog->aux->main_prog_aux->has_may_goto)
+		current->bpf_may_goto_state &= BPF_MAY_GOTO_CNT_ONE - 1;
 }
 
 /* for configs without MMU or 32-bit */

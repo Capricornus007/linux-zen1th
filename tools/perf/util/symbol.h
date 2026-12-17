@@ -110,33 +110,56 @@ struct symbol {
 
 /**
  * struct symbols - A locked collection of symbols stored in a sorted array.
+ *
+ * The @symbols array of @cnt pointers (within an allocation of @allocated
+ * slots) is partitioned into up to three contiguous regions:
+ *
+ *   [0 .. @sorted_cnt)
+ *       Primary run, sorted by ascending symbol start address.
+ *   [@sorted_cnt .. @sorted_cnt + @sorted_tail_cnt)
+ *       Optional secondary sorted run holding out-of-order dynamic insertions
+ *       from dso__insert_symbol() whose start addresses precede
+ *       @symbols[@sorted_cnt - 1]->start (so the two runs overlap in address
+ *       range rather than forming one ascending sequence). Keeping @sorted_cnt
+ *       at the boundary between the two runs avoids memmoving the primary run
+ *       on every insertion while allowing O(log N) binary search across both
+ *       runs under a read lock; once the secondary run reaches
+ *       O(sqrt(@sorted_cnt)) entries (or a single contiguous run is required),
+ *       the two runs are merged and @sorted_cnt advances to @cnt.
+ *   [@sorted_cnt + @sorted_tail_cnt .. @cnt)
+ *       Optional unsorted tail from bulk symbols__insert() appends, lazily
+ *       sorted and merged into the primary run on lookup or iteration.
+ *
+ * Invariants:
+ * - @sorted_cnt == @cnt: all entries form a single sorted run
+ *   (@sorted_tail_cnt is 0).
+ * - @sorted_cnt + @sorted_tail_cnt == @cnt: all entries reside in the two
+ *   sorted runs and can be binary-searched without sorting.
+ * - @sorted_cnt + @sorted_tail_cnt < @cnt: unsorted entries are present and
+ *   must be sorted under @lock for writing before searching.
  */
 struct symbols {
 	/** @lock: Read/write semaphore synchronizing access to the arrays. */
 	struct rw_semaphore lock;
-	/**
-	 * @symbols: Dynamically allocated array of symbol pointers, sorted by
-	 * address range [start, end) when @sorted is true.
-	 */
+	/** @symbols: Dynamically allocated array of @allocated symbol pointers. */
 	struct symbol **symbols __guarded_by(&lock);
 	/**
-	 * @symbols_by_name: Optional dynamically allocated array of symbol
-	 * pointers sorted lexicographically by sym->name.
+	 * @symbols_by_name: Optional lazily built array of @cnt symbol pointers
+	 * sorted lexicographically by sym->name; NULL when unbuilt, when @cnt
+	 * is 0, or when invalidated by a symbol-table mutation.
 	 */
 	struct symbol **symbols_by_name __guarded_by(&lock);
-	/** @cnt: Number of valid entries in @symbols. */
+	/** @cnt: Total number of valid symbol pointers in @symbols. */
 	unsigned int cnt __guarded_by(&lock);
+	/** @sorted_cnt: Length of the primary start-address-sorted prefix. */
+	unsigned int sorted_cnt __guarded_by(&lock);
+	/**
+	 * @sorted_tail_cnt: Length of the secondary start-address-sorted run
+	 * immediately following @sorted_cnt (0 when absent).
+	 */
+	unsigned int sorted_tail_cnt __guarded_by(&lock);
 	/** @allocated: Capacity (in entries) of the @symbols allocation. */
 	unsigned int allocated __guarded_by(&lock);
-	/** @num_by_name: Number of valid entries in @symbols_by_name. */
-	unsigned int num_by_name __guarded_by(&lock);
-	/**
-	 * @sorted_by_name: True when @symbols_by_name is populated and sorted
-	 * by name.
-	 */
-	bool sorted_by_name __guarded_by(&lock);
-	/** @sorted: True when @symbols is sorted by address range. */
-	bool sorted __guarded_by(&lock);
 };
 
 void symbol__delete(struct symbol *sym);

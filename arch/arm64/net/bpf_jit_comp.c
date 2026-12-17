@@ -33,6 +33,7 @@
 #define TMP_REG_3 (MAX_BPF_JIT_REG + 3)
 #define PRIVATE_SP (MAX_BPF_JIT_REG + 4)
 #define ARENA_VM_START (MAX_BPF_JIT_REG + 5)
+#define MAY_GOTO_STATE (MAX_BPF_JIT_REG + 6)
 
 #define check_imm(bits, imm) do {				\
 	if ((((imm) > 0) && ((imm) >> ((bits) - 1))) ||		\
@@ -76,6 +77,8 @@ static const int bpf2a64[] = {
 	[PRIVATE_SP] = A64_R(27),
 	/* callee saved register for kern_vm_start address */
 	[ARENA_VM_START] = A64_R(28),
+	/* callee saved register for the state of may_goto */
+	[MAY_GOTO_STATE] = A64_R(24),
 };
 
 struct jit_ctx {
@@ -84,16 +87,19 @@ struct jit_ctx {
 	int epilogue_offset;
 	int *offset;
 	int exentry_idx;
+	int ldxr_idx;		/* of the last LL/SC loop */
 	int *landing_ex;	/* the extable entry of each landing, see build_landings() */
 	int landing_idx;
 	int nr_used_callee_reg;
-	u8 used_callee_reg[8]; /* r6~r9, fp, arena_vm_start */
+	u8 used_callee_reg[9]; /* see find_used_callee_regs() */
 	__le32 *image;
 	__le32 *ro_image;
 	u32 stack_size;
 	u16 stack_arg_size;
+	u32 fp_off; /* BPF_FP - A64_SP */
 	u64 user_vm_start;
 	u64 arena_vm_start;
+	bool short_frame; /* see build_short_prologue() */
 	bool fp_used;
 	bool priv_sp_used;
 	bool write;
@@ -502,7 +508,7 @@ static void emit_ldst(const u8 code, const u8 rt, const u8 rn, const s32 off,
 			off_adj += ctx->stack_size;
 		} else {
 			rn_adj = A64_SP;
-			off_adj += ctx->stack_size + ctx->stack_arg_size;
+			off_adj += ctx->fp_off;
 		}
 	}
 
@@ -512,6 +518,10 @@ static void emit_ldst(const u8 code, const u8 rt, const u8 rn, const s32 off,
 	} else if (is_lsu_offset(off_adj)) {
 		type = a64_ldst_type(code, A64_LDST_UNSCALED);
 		emit(aarch64_insn_gen_load_store_unscaled(rt, rn_adj, off_adj, size, type), ctx);
+	} else if (rn_adj == A64_SP && ctx->short_frame) {
+		type = a64_ldst_type(code, A64_LDST_IMM);
+		emit(A64_ADD_I(1, tmp, A64_SP, off_adj), ctx);
+		emit(aarch64_insn_gen_load_store_imm(rt, tmp, 0, size, type), ctx);
 	} else {
 		type = a64_ldst_type(code, A64_LDST_REG);
 		emit_a64_mov_i(1, tmp, off, ctx);
@@ -801,6 +811,32 @@ static void prepare_bpf_tail_call_cnt(struct jit_ctx *ctx)
 		emit(A64_PUSH(ptr, ptr, A64_SP), ctx);
 }
 
+static bool insn_is_mov_fp(const struct bpf_insn *insn)
+{
+	return insn->code == (BPF_ALU64 | BPF_MOV | BPF_X) && insn->src_reg == BPF_REG_FP &&
+	       !insn->off && !insn->imm;
+}
+
+/* In a short frame A64_SP does for accesses to the stack and for copies of the pointer */
+static bool insn_needs_fp(const struct jit_ctx *ctx, const struct bpf_insn *insn)
+{
+	if (insn->dst_reg != BPF_REG_FP && insn->src_reg != BPF_REG_FP)
+		return false;
+	if (!ctx->short_frame)
+		return true;
+
+	switch (BPF_CLASS(insn->code)) {
+	case BPF_LDX:
+		return BPF_MODE(insn->code) != BPF_MEM && BPF_MODE(insn->code) != BPF_MEMSX;
+	case BPF_ST:
+		return BPF_MODE(insn->code) != BPF_MEM;
+	case BPF_STX:
+		return insn->src_reg == BPF_REG_FP ||
+		       (BPF_MODE(insn->code) != BPF_MEM && BPF_MODE(insn->code) != BPF_ATOMIC);
+	}
+	return !insn_is_mov_fp(insn);
+}
+
 static void find_used_callee_regs(struct jit_ctx *ctx)
 {
 	int i;
@@ -821,10 +857,15 @@ static void find_used_callee_regs(struct jit_ctx *ctx)
 		if (insn->dst_reg == BPF_REG_9 || insn->src_reg == BPF_REG_9)
 			reg_used |= 8;
 
-		if (insn->dst_reg == BPF_REG_FP || insn->src_reg == BPF_REG_FP) {
+		if (insn_needs_fp(ctx, insn)) {
 			ctx->fp_used = true;
 			reg_used |= 16;
 		}
+
+		/* other functions take the state from the caller and return it */
+		if (insn_is_may_goto_mov(insn) && insn->dst_reg == BPF_REG_AX &&
+		    (insn->off == BPF_MAY_GOTO_INIT || insn->off == BPF_MAY_GOTO_FILL))
+			reg_used |= 32;
 	}
 
 	i = 0;
@@ -846,7 +887,10 @@ static void find_used_callee_regs(struct jit_ctx *ctx)
 			ctx->used_callee_reg[i++] = bpf2a64[PRIVATE_SP];
 	}
 
-	if (ctx->arena_vm_start)
+	if (reg_used & 32)
+		ctx->used_callee_reg[i++] = bpf2a64[MAY_GOTO_STATE];
+
+	if (bpf_prog_sets_arena_base(prog))
 		ctx->used_callee_reg[i++] = bpf2a64[ARENA_VM_START];
 
 	/* subprogs get it from the caller and leave it as it was, unless the kernel calls them */
@@ -916,7 +960,101 @@ static void emit_percpu_ptr(const u8 dst_reg, void __percpu *ptr,
 /* Tail call offset to jump into */
 #define PROLOGUE_OFFSET (BTI_INSNS + 2 + PAC_INSNS + 4)
 
-static int build_prologue(struct jit_ctx *ctx, bool ebpf_from_cbpf)
+/* The most that the first pair of a short frame can take from A64_SP and give back */
+#define SHORT_FRAME_STEP	496
+#define SHORT_FRAME_REGS	(6 * 16)
+
+static void plan_short_frame(struct jit_ctx *ctx)
+{
+	const struct bpf_prog *prog = ctx->prog;
+	const struct bpf_insn *insn;
+	int i;
+
+	ctx->short_frame = prog->aux->direct_calls_only && !prog->aux->tail_call_reachable &&
+			   !ctx->priv_sp_used && !ctx->stack_arg_size &&
+			   round_up(prog->aux->stack_depth, 16) + SHORT_FRAME_REGS < SZ_4K;
+
+	for (i = 0, insn = prog->insnsi; i < prog->len; i++, insn++) {
+		/* The arguments of the caller are above the frame record */
+		if (insn->src_reg == BPF_REG_PARAMS)
+			ctx->short_frame = false;
+	}
+}
+
+/* The registers of a short frame, from A64_SP up. Returns how many pairs */
+static int short_frame_regs(const struct jit_ctx *ctx, u8 *regs)
+{
+	int i, n = 0;
+
+	regs[n++] = A64_FP;
+	regs[n++] = A64_LR;
+	for (i = 0; i < ctx->nr_used_callee_reg; i++)
+		regs[n++] = ctx->used_callee_reg[i];
+	if (n % 2)
+		regs[n++] = A64_ZR;
+	return n / 2;
+}
+
+/*
+ * For a subprog that only calls of its program enter, and that has nothing to
+ * do with tail calls and with arguments on the stack:
+ *
+ *                         high
+ * original A64_SP =>     +-----+ <= (BPF_FP)
+ *                        | ... | BPF prog stack
+ *                        +-----+
+ *                        | ... | callee saved registers
+ *                        +-----+
+ *                        |FP/LR|
+ * A64_SP, A64_FP =>      +-----+
+ *                          low
+ */
+static void build_short_prologue(struct jit_ctx *ctx)
+{
+	u8 regs[SHORT_FRAME_REGS / 8];
+	int i, pairs, step;
+
+	find_used_callee_regs(ctx);
+	pairs = short_frame_regs(ctx, regs);
+	ctx->fp_off = ctx->stack_size + pairs * 16;
+
+	if (IS_ENABLED(CONFIG_ARM64_PTR_AUTH_KERNEL))
+		emit(A64_PACIASP, ctx);
+
+	step = ctx->fp_off;
+	if (step > SHORT_FRAME_STEP) {
+		emit(A64_SUB_I(1, A64_SP, A64_SP, ctx->stack_size), ctx);
+		step -= ctx->stack_size;
+	}
+	emit(A64_LS_PAIR(regs[0], regs[1], A64_SP, -step, STORE, PRE_INDEX), ctx);
+	emit(A64_MOV(1, A64_FP, A64_SP), ctx);
+	for (i = 1; i < pairs; i++)
+		emit(A64_STP(regs[2 * i], regs[2 * i + 1], A64_SP, i * 16), ctx);
+
+	if (ctx->fp_used)
+		emit(A64_ADD_I(1, bpf2a64[BPF_REG_FP], A64_SP, ctx->fp_off), ctx);
+}
+
+/* All is as it was at the entry, but for the registers that the caller saves */
+static void leave_short_frame(struct jit_ctx *ctx)
+{
+	u8 regs[SHORT_FRAME_REGS / 8];
+	int i, pairs, step;
+
+	pairs = short_frame_regs(ctx, regs);
+	step = ctx->fp_off > SHORT_FRAME_STEP ? pairs * 16 : ctx->fp_off;
+
+	for (i = pairs - 1; i > 0; i--)
+		emit(A64_LDP(regs[2 * i], regs[2 * i + 1], A64_SP, i * 16), ctx);
+	emit(A64_LS_PAIR(regs[0], regs[1], A64_SP, step, LOAD, POST_INDEX), ctx);
+	if (ctx->fp_off > step)
+		emit(A64_ADD_I(1, A64_SP, A64_SP, ctx->fp_off - step), ctx);
+
+	if (IS_ENABLED(CONFIG_ARM64_PTR_AUTH_KERNEL))
+		emit(A64_AUTIASP, ctx);
+}
+
+static int build_prologue(struct jit_ctx *ctx, bool ebpf_from_cbpf, void *cfi_stub)
 {
 	const struct bpf_prog *prog = ctx->prog;
 	const bool is_main_prog = !bpf_is_subprog(prog);
@@ -956,7 +1094,13 @@ static int build_prologue(struct jit_ctx *ctx, bool ebpf_from_cbpf)
 	 * (above the saved FP/LR pair pushed in the callee prologue).
 	 */
 
-	emit_kcfi(is_main_prog ? cfi_bpf_hash : cfi_bpf_subprog_hash, ctx);
+	/* The kernel has no pointer to it */
+	if (prog->aux->direct_calls_only)
+		emit_kcfi(0, ctx);
+	else if (cfi_stub)
+		emit_kcfi(cfi_get_func_hash(cfi_stub), ctx);
+	else
+		emit_kcfi(is_main_prog ? cfi_bpf_hash : cfi_bpf_subprog_hash, ctx);
 	const int idx0 = ctx->idx;
 
 	/* bpf function may be invoked by 3 instruction types:
@@ -969,6 +1113,15 @@ static int build_prologue(struct jit_ctx *ctx, bool ebpf_from_cbpf)
 
 	emit(A64_MOV(1, A64_R(9), A64_LR), ctx);
 	emit(A64_NOP, ctx);
+
+	/* Stack must be multiples of 16B */
+	ctx->stack_size = round_up(prog->aux->stack_depth, 16);
+
+	if (ctx->short_frame) {
+		build_short_prologue(ctx);
+		return 0;
+	}
+	ctx->fp_off = ctx->stack_size + ctx->stack_arg_size;
 
 	/* Sign lr */
 	if (IS_ENABLED(CONFIG_ARM64_PTR_AUTH_KERNEL))
@@ -992,9 +1145,6 @@ static int build_prologue(struct jit_ctx *ctx, bool ebpf_from_cbpf)
 	}
 	push_callee_regs(ctx);
 
-	/* Stack must be multiples of 16B */
-	ctx->stack_size = round_up(prog->aux->stack_depth, 16);
-
 	if (ctx->fp_used) {
 		if (ctx->priv_sp_used) {
 			/* Set up private stack pointer */
@@ -1014,8 +1164,8 @@ static int build_prologue(struct jit_ctx *ctx, bool ebpf_from_cbpf)
 	if (ctx->stack_arg_size)
 		emit(A64_SUB_I(1, A64_SP, A64_SP, ctx->stack_arg_size), ctx);
 
-	if (ctx->arena_vm_start)
-		emit_a64_mov_i64(arena_vm_base, ctx->arena_vm_start, ctx);
+	if (bpf_prog_sets_arena_base(prog))
+		emit_a64_mov_i64(arena_vm_base, bpf_arena_get_kern_vm_start(prog->aux->arena), ctx);
 
 	return 0;
 }
@@ -1107,6 +1257,19 @@ static int emit_bpf_tail_call(struct jit_ctx *ctx)
 	return 0;
 }
 
+/* The register that has the address reg + off for an access without an offset */
+static u8 emit_atomic_addr(u8 reg, s32 off, const u8 tmp, struct jit_ctx *ctx)
+{
+	if (reg == bpf2a64[BPF_REG_FP] && !ctx->fp_used) {
+		emit(A64_ADD_I(1, tmp, A64_SP, ctx->fp_off + off), ctx);
+		return tmp;
+	}
+	if (!off)
+		return reg;
+	emit_a64_add_i(1, tmp, reg, tmp, off, ctx);
+	return tmp;
+}
+
 static int emit_atomic_ld_st(const struct bpf_insn *insn, struct jit_ctx *ctx)
 {
 	const s32 imm = insn->imm;
@@ -1145,9 +1308,8 @@ static int emit_atomic_ld_st(const struct bpf_insn *insn, struct jit_ctx *ctx)
 		}
 		emit(A64_ADD_UXTW(tmp2, base, reg), ctx);
 		reg = tmp2;
-	} else if (off) {
-		emit_a64_add_i(1, tmp, reg, tmp, off, ctx);
-		reg = tmp;
+	} else {
+		reg = emit_atomic_addr(reg, off, tmp, ctx);
 	}
 
 	switch (imm) {
@@ -1219,9 +1381,8 @@ static int emit_lse_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 		}
 		emit(A64_ADD_UXTW(tmp3, base, reg), ctx);
 		reg = tmp3;
-	} else if (off) {
-		emit_a64_add_i(1, tmp, reg, tmp, off, ctx);
-		reg = tmp;
+	} else {
+		reg = emit_atomic_addr(reg, off, tmp, ctx);
 	}
 
 	switch (insn->imm) {
@@ -1291,10 +1452,7 @@ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 		return -EINVAL;
 	}
 
-	if (off) {
-		emit_a64_add_i(1, tmp, reg, tmp, off, ctx);
-		reg = tmp;
-	}
+	reg = emit_atomic_addr(reg, off, tmp, ctx);
 	/* The load of the old value must not clobber the address */
 	if (load_reg >= 0 && bpf2a64[load_reg] == reg) {
 		emit(A64_MOV(1, tmp, reg), ctx);
@@ -1304,6 +1462,7 @@ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 	if (imm == BPF_ADD || imm == BPF_AND ||
 	    imm == BPF_OR || imm == BPF_XOR) {
 		/* lock *(u32/u64 *)(dst_reg + off) <op>= src_reg */
+		ctx->ldxr_idx = ctx->idx;
 		emit(A64_LDXR(isdw, tmp2, reg), ctx);
 		if (imm == BPF_ADD)
 			emit(A64_ADD(isdw, tmp2, tmp2, src), ctx);
@@ -1325,6 +1484,7 @@ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 		const u8 ax = bpf2a64[BPF_REG_AX];
 
 		emit(A64_MOV(isdw, ax, src), ctx);
+		ctx->ldxr_idx = ctx->idx;
 		emit(A64_LDXR(isdw, src, reg), ctx);
 		if (imm == (BPF_ADD | BPF_FETCH))
 			emit(A64_ADD(isdw, tmp2, src, ax), ctx);
@@ -1342,6 +1502,7 @@ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 	} else if (imm == BPF_XCHG) {
 		/* src_reg = atomic_xchg(dst_reg + off, src_reg); */
 		emit(A64_MOV(isdw, tmp2, src), ctx);
+		ctx->ldxr_idx = ctx->idx;
 		emit(A64_LDXR(isdw, src, reg), ctx);
 		emit(A64_STLXR(isdw, tmp2, reg, tmp3), ctx);
 		jmp_offset = -2;
@@ -1353,6 +1514,7 @@ static int emit_ll_sc_atomic(const struct bpf_insn *insn, struct jit_ctx *ctx)
 		const u8 r0 = bpf2a64[BPF_REG_0];
 
 		emit(A64_MOV(isdw, tmp2, r0), ctx);
+		ctx->ldxr_idx = ctx->idx;
 		emit(A64_LDXR(isdw, r0, reg), ctx);
 		emit(A64_EOR(isdw, tmp3, r0, tmp2), ctx);
 		jmp_offset = 4;
@@ -1468,6 +1630,12 @@ static void build_epilogue(struct jit_ctx *ctx, bool was_classic, bool unwind)
 	const u8 r0 = bpf2a64[BPF_REG_0];
 	const u8 ptr = bpf2a64[TCCNT_PTR];
 
+	if (ctx->short_frame) {
+		emit(A64_MOV(1, A64_R(0), r0), ctx);
+		leave_short_frame(ctx);
+		goto ret;
+	}
+
 	if (ctx->stack_arg_size)
 		emit(A64_ADD_I(1, A64_SP, A64_SP, ctx->stack_arg_size), ctx);
 
@@ -1491,7 +1659,7 @@ static void build_epilogue(struct jit_ctx *ctx, bool was_classic, bool unwind)
 	/* Authenticate lr */
 	if (IS_ENABLED(CONFIG_ARM64_PTR_AUTH_KERNEL))
 		emit(A64_AUTIASP, ctx);
-
+ret:
 	/* tmp is the offset of the pad, see emit_unwind_exit() */
 	if (unwind)
 		emit(A64_ADD(1, A64_LR, A64_LR, tmp), ctx);
@@ -1506,11 +1674,11 @@ static void build_epilogue(struct jit_ctx *ctx, bool was_classic, bool unwind)
  *
  * Bit layout of `fixup` (32-bit):
  *
- * +-----------+--------+---------+-------------+-----------+-----------+----------+
- * |   31-27   | 26-24  |    23   |      22     |     21    |   20-16   |   15-0   |
- * |           |        |         |             |           |           |          |
- * | FIXUP_REG | Unused | UNWINDS | ARENA_WRITE | ARENA_ACC | ARENA_REG |  OFFSET  |
- * +-----------+--------+---------+-------------+-----------+-----------+----------+
+ * +-----------+--------+----------+---------+-------------+-----------+-----------+----------+
+ * |   31-27   |   25   |    24    |    23   |      22     |     21    |   20-16   |   15-0   |
+ * |           |        |          |         |             |           |           |          |
+ * | FIXUP_REG | ATOMIC | MAY_GOTO | UNWINDS | ARENA_WRITE | ARENA_ACC | ARENA_REG |  OFFSET  |
+ * +-----------+--------+----------+---------+-------------+-----------+-----------+----------+
  *
  * - OFFSET (16 bits): Offset used to compute address for Load/Store instruction.
  * - ARENA_REG (5 bits): Register that is used to calculate the address for load/store when
@@ -1522,6 +1690,9 @@ static void build_epilogue(struct jit_ctx *ctx, bool was_classic, bool unwind)
  * - UNWINDS (1 bit): The frame holds nothing at the insn, and no unwind_goto follows it. The
  *                    handler goes to prog->aux->fault_pad, the landing pad that all such
  *                    accesses of the function share.
+ * - MAY_GOTO (1 bit): The state of may_goto is in its register.
+ * - ATOMIC (1 bit): An atomic outside of arena that can be misaligned. `data` is the number of
+ *                   insns to skip. Bit 26 is unused.
  * - FIXUP_REG (5 bits): Destination register for the load instruction (cleared on fault) or set to
  *                       DONT_CLEAR if the instruction does not read into a register.
  */
@@ -1531,6 +1702,8 @@ static void build_epilogue(struct jit_ctx *ctx, bool was_classic, bool unwind)
 #define BPF_ARENA_ACCESS           BIT(21)
 #define BPF_ARENA_WRITE            BIT(22)
 #define BPF_ARENA_UNWINDS          BIT(23)
+#define BPF_ARENA_MAY_GOTO         BIT(24)
+#define BPF_FIXUP_ATOMIC           BIT(25)
 #define BPF_FIXUP_REG_MASK	GENMASK(31, 27)
 #define DONT_CLEAR 5 /* Unused ARM64 register from BPF's POV */
 
@@ -1549,7 +1722,15 @@ bool ex_handler_bpf(const struct exception_table_entry *ex,
 		addr = regs->regs[arena_reg] + off;
 		pad = bpf_arena_fault(is_write, addr, regs->pc, end,
 				      ex->fixup & BPF_ARENA_UNWINDS);
+	} else if (ex->fixup & BPF_FIXUP_ATOMIC) {
+		bpf_prog_report_misaligned(regs->pc);
+		end = regs->pc + ex->data * AARCH64_INSN_SIZE;
+		pad = end;
 	}
+
+	/* The access is skipped. The next may_goto reads the clock. */
+	if (pad == end && ex->fixup & BPF_ARENA_MAY_GOTO)
+		regs->regs[bpf2a64[MAY_GOTO_STATE]] &= BPF_MAY_GOTO_CNT_ONE - 1;
 
 	/*
 	 * Without a landing pad, skip the faulting instruction. A landing pad
@@ -1568,6 +1749,8 @@ static int add_exception_handler(const struct bpf_verifier_env *env,
 				 struct jit_ctx *ctx,
 				 int dst_reg)
 {
+	bool misaligned = bpf_insn_maybe_misaligned(env, ctx->prog, insn - ctx->prog->insnsi);
+	int idx = ctx->idx - 1;
 	off_t ins_offset;
 	s16 off = insn->off;
 	bool is_arena, is_write;
@@ -1583,11 +1766,16 @@ static int add_exception_handler(const struct bpf_verifier_env *env,
 	    BPF_MODE(insn->code) != BPF_PROBE_MEMSX &&
 	    BPF_MODE(insn->code) != BPF_PROBE_MEM32 &&
 	    BPF_MODE(insn->code) != BPF_PROBE_MEM32SX &&
-	    BPF_MODE(insn->code) != BPF_PROBE_ATOMIC)
+	    BPF_MODE(insn->code) != BPF_PROBE_ATOMIC && !misaligned)
 		return 0;
 
+	if (misaligned && !bpf_atomic_is_load_store(insn) && !cpus_have_cap(ARM64_HAS_LSE_ATOMICS))
+		idx = ctx->ldxr_idx;
+
+	/* BPF_PROBE_MEM32SX has the value of BPF_ATOMIC */
 	is_arena = (BPF_MODE(insn->code) == BPF_PROBE_MEM32) ||
-		   (BPF_MODE(insn->code) == BPF_PROBE_MEM32SX) ||
+		   (BPF_MODE(insn->code) == BPF_PROBE_MEM32SX &&
+		    BPF_CLASS(insn->code) == BPF_LDX) ||
 		   (BPF_MODE(insn->code) == BPF_PROBE_ATOMIC);
 
 	if (!ctx->prog->aux->extable ||
@@ -1595,7 +1783,7 @@ static int add_exception_handler(const struct bpf_verifier_env *env,
 		return -EINVAL;
 
 	ex = &ctx->prog->aux->extable[ctx->exentry_idx];
-	pc = (unsigned long)&ctx->ro_image[ctx->idx - 1];
+	pc = (unsigned long)&ctx->ro_image[idx];
 
 	/*
 	 * This is the relative offset of the instruction that may fault from
@@ -1633,6 +1821,8 @@ static int add_exception_handler(const struct bpf_verifier_env *env,
 			ex->fixup |= BPF_ARENA_WRITE;
 		if (bpf_insn_fault_unwinds(env, ctx->prog, insn - ctx->prog->insnsi))
 			ex->fixup |= BPF_ARENA_UNWINDS;
+		if (ctx->prog->aux->may_goto_in_reg)
+			ex->fixup |= BPF_ARENA_MAY_GOTO;
 		/*
 		 * insn->src_reg/dst_reg holds the address in the arena region with upper 32-bits
 		 * being zero because of a preceding addr_space_cast(r<n>, 0x0, 0x1) instruction.
@@ -1651,20 +1841,136 @@ static int add_exception_handler(const struct bpf_verifier_env *env,
 	}
 
 	ex->type = EX_TYPE_BPF;
+	if (misaligned) {
+		ex->fixup |= BPF_FIXUP_ATOMIC;
+		ex->data = ctx->idx - idx;
+		if (ctx->prog->aux->may_goto_in_reg)
+			ex->fixup |= BPF_ARENA_MAY_GOTO;
+	}
 
 	ctx->exentry_idx++;
 	return 0;
 }
 
-/* Whether @insn, unwind_goto or cancel_goto, follows the call of a helper or a kfunc */
-static bool goto_after_helper(const struct bpf_insn *insn)
+/* BPF_MAY_GOTO_MOV() */
+static void emit_may_goto_mov(int op, const struct bpf_insn *insn, struct jit_ctx *ctx)
 {
-	const struct bpf_insn *call = insn - 1;
+	const int task_off = offsetof(struct task_struct, bpf_may_goto_state);
+	const u8 fp = bpf2a64[BPF_REG_FP], state = bpf2a64[MAY_GOTO_STATE];
+	const u8 task = bpf2a64[TMP_REG_1], tmp = bpf2a64[TMP_REG_2];
+	const u8 reg = insn->dst_reg == BPF_REG_AX ? state : bpf2a64[insn->dst_reg];
 
+	BUILD_BUG_ON(task_off % 8 || task_off > 0xfff * 8);
+
+	if (op != BPF_MAY_GOTO_READ && op != BPF_MAY_GOTO_INIT)
+		emit(A64_MRS_SP_EL0(task), ctx);
+	switch (op) {
+	case BPF_MAY_GOTO_READ:
+		emit(A64_MOV(1, reg, state), ctx);
+		break;
+	case BPF_MAY_GOTO_INIT:
+		emit_a64_mov_i64(reg, BPF_MAY_GOTO_INIT_STATE, ctx);
+		break;
+	case BPF_MAY_GOTO_FILL:
+		emit(A64_LDR64I(reg, task, task_off), ctx);
+		break;
+	case BPF_MAY_GOTO_SPILL:
+	case BPF_MAY_GOTO_SPILL_CALL:
+		emit(A64_STR64I(reg, task, task_off), ctx);
+		break;
+	case BPF_MAY_GOTO_SAVE:
+		emit(A64_LDR64I(tmp, task, task_off), ctx);
+		emit_ldst(BPF_STX | BPF_MEM | BPF_DW, tmp, fp, insn->imm, bpf2a64[TMP_REG_3], ctx);
+		break;
+	case BPF_MAY_GOTO_RESTORE:
+		emit_ldst(BPF_LDX | BPF_MEM | BPF_DW, tmp, fp, insn->imm, bpf2a64[TMP_REG_3], ctx);
+		emit(A64_STR64I(tmp, task, task_off), ctx);
+		break;
+	}
+}
+
+static bool call_needs_may_goto_fill(const struct bpf_prog *prog, const struct bpf_insn *call)
+{
+	return call > prog->insnsi && insn_is_may_goto_mov(call - 1) &&
+	       call[-1].off == BPF_MAY_GOTO_SPILL_CALL;
+}
+
+/* The code at the return address of @call */
+static void emit_after_call(const struct bpf_insn *call, struct jit_ctx *ctx)
+{
+	emit(A64_MOV(1, bpf2a64[BPF_REG_0], A64_R(0)), ctx);
+	if (call_needs_may_goto_fill(ctx->prog, call))
+		emit_may_goto_mov(BPF_MAY_GOTO_FILL, call - 1, ctx);
+}
+
+static int after_call_len(const struct bpf_prog *prog, const struct bpf_insn *call)
+{
+	return call_needs_may_goto_fill(prog, call) ? 3 : 1;
+}
+
+/*
+ * The slow path of may_goto, insn @i. It is among the landings.
+ *
+ *   near:                        far:
+ *   subs x24, x24, CNT_ONE       subs x24, x24, CNT_ONE
+ *   b.lo slow                    b.hs end
+ *                                bl slow
+ *   end:
+ *   ...
+ *   slow: tbz x24, 0, 1f
+ *         mov x24, EXPIRED
+ *         b target
+ *   1:    adr lr, end            <- near form only
+ *         b arch_bpf_timed_may_goto, which returns to end
+ *
+ * Pass 1 takes the far form, no later layout is longer, see find_tb(). ctx->tb marks the near form.
+ */
+static int build_may_goto_slowpath(int i, struct jit_ctx *ctx)
+{
+	const u8 state = bpf2a64[MAY_GOTO_STATE];
+	long func_addr = (long)arch_bpf_timed_may_goto;
+	int end = ctx->offset[i + 1], jmp_offset = ctx->idx - (end - 1);
+	bool near;
+
+	if (!ctx->image && jmp_offset + 3 < SZ_256K)
+		__set_bit(i, ctx->tb);
+	near = test_bit(i, ctx->tb);
+	check_imm26(jmp_offset);
+	if (ctx->image)
+		ctx->image[end - 1] = cpu_to_le32(near ? A64_B_(A64_COND_CC, jmp_offset) :
+						  A64_BRANCH(A64_BR_OFF(jmp_offset), LINK));
+
+	emit(A64_TBZ(state, 0, 3), ctx);
+	emit(A64_MOVZ(1, state, BPF_MAY_GOTO_EXPIRED, 0), ctx);
+	jmp_offset = ctx->offset[i + 1 + ctx->prog->insnsi[i].imm] - ctx->idx;
+	check_imm26(jmp_offset);
+	emit(A64_B(jmp_offset), ctx);
+	if (near)
+		emit(A64_ADR(A64_LR, A64_BR_OFF(end - ctx->idx)), ctx);
+	if (should_emit_indirect_call(func_addr, ctx)) {
+		/* BTI C at the target takes BR of x16 */
+		emit_addr_mov_i64(A64_R(16), func_addr, ctx);
+		emit(A64_BR(A64_R(16)), ctx);
+	} else {
+		emit(A64_BRANCH(func_addr - (long)&ctx->ro_image[ctx->idx], NOLINK), ctx);
+	}
+	return 0;
+}
+
+/* The insn that @insn, unwind_goto or cancel_goto, belongs to */
+static const struct bpf_insn *pad_goto_call(const struct bpf_insn *insn)
+{
 	/* 'call; unwind_goto; cancel_goto' */
-	if (bpf_is_cancel_goto(insn) && bpf_is_unwind_goto(call))
-		call--;
-	return call->code == (BPF_JMP | BPF_CALL) && call->src_reg != BPF_PSEUDO_CALL;
+	return insn - 1 - (bpf_is_cancel_goto(insn) && bpf_is_unwind_goto(insn - 1));
+}
+
+/* Whether @insn, unwind_goto or cancel_goto, needs the code after its call */
+static bool goto_has_landing(const struct bpf_prog *prog, const struct bpf_insn *insn)
+{
+	const struct bpf_insn *call = pad_goto_call(insn);
+
+	return (call->code == (BPF_JMP | BPF_CALL) && call->src_reg != BPF_PSEUDO_CALL) ||
+	       call_needs_may_goto_fill(prog, call);
 }
 
 /*
@@ -1725,7 +2031,7 @@ static int add_goto_exentry(struct jit_ctx *ctx, const struct bpf_insn *insn, in
 	int i = insn - ctx->prog->insnsi;
 	int target = ctx->offset[i + 1 + bpf_jmp_offset(insn)];
 
-	if (goto_after_helper(insn)) {
+	if (goto_has_landing(ctx->prog, insn)) {
 		*landing = ctx->exentry_idx;
 		target = ret_addr;
 	}
@@ -1747,21 +2053,23 @@ static int add_goto_exentry(struct jit_ctx *ctx, const struct bpf_insn *insn, in
  *   mov x8, x0; b cancel_pad   <- cancel_exit returns here, key ret_addr - 2
  *
  * build_insn() has added the entries. Each landing fills in the fixup of its
- * entry.
+ * entry. The fill of the state of may_goto after a call is repeated like the mov.
  */
 static int build_landings(struct jit_ctx *ctx)
 {
 	const struct bpf_prog *prog = ctx->prog;
 	int i, k = 0;
 
-	for (i = 1; i < prog->len; i++) {
+	for (i = 0; i < prog->len; i++) {
 		const struct bpf_insn *insn = &prog->insnsi[i];
 		int ret_addr, jmp_offset;
 
-		if (!bpf_is_pad_goto(insn) || !goto_after_helper(insn))
+		if (insn_is_jit_may_goto(insn) && build_may_goto_slowpath(i, ctx))
+			return -EINVAL;
+		if (!bpf_is_pad_goto(insn) || !goto_has_landing(prog, insn))
 			continue;
 		/* unwind_goto emits no code, so this also holds for the cancel_goto after it */
-		ret_addr = ctx->offset[i] - 1;
+		ret_addr = ctx->offset[i] - after_call_len(prog, pad_goto_call(insn));
 		if (ctx->image) {
 			struct exception_table_entry *ex;
 
@@ -1770,7 +2078,7 @@ static int build_landings(struct jit_ctx *ctx)
 			ex->fixup = (ctx->idx - ret_addr) * AARCH64_INSN_SIZE;
 		}
 		k++;
-		emit(A64_MOV(1, bpf2a64[BPF_REG_0], A64_R(0)), ctx);
+		emit_after_call(pad_goto_call(insn), ctx);
 		jmp_offset = ctx->offset[i + 1 + bpf_jmp_offset(insn)] - ctx->idx;
 		check_imm26(jmp_offset);
 		emit(A64_B(jmp_offset), ctx);
@@ -2078,6 +2386,9 @@ static int build_insn(const struct bpf_verifier_env *env, const struct bpf_insn 
 					emit(A64_MOVK(1, dst, upper_high, 48), ctx);
 			}
 			break;
+		} else if (insn_is_may_goto_mov(insn)) {
+			emit_may_goto_mov(off, insn, ctx);
+			break;
 		} else if (insn_is_mov_percpu_addr(insn)) {
 			if (dst != src)
 				emit(A64_MOV(1, dst, src), ctx);
@@ -2086,6 +2397,9 @@ static int build_insn(const struct bpf_verifier_env *env, const struct bpf_insn 
 			else
 				emit(A64_MRS_TPIDR_EL1(tmp), ctx);
 			emit(A64_ADD(1, dst, dst, tmp), ctx);
+			break;
+		} else if (insn_is_mov_fp(insn) && !ctx->fp_used) {
+			emit(A64_ADD_I(1, dst, A64_SP, ctx->fp_off), ctx);
 			break;
 		}
 		switch (insn->off) {
@@ -2485,13 +2799,7 @@ emit_cond_jmp:
 			emit_kfunc_arg_moves(ctx, fm);
 		}
 		emit_call(func_addr, ctx);
-		/*
-		 * Call to arch_bpf_timed_may_goto() is emitted by the
-		 * verifier and called with custom calling convention with
-		 * first argument and return value in BPF_REG_AX (x9).
-		 */
-		if (func_addr != (u64)arch_bpf_timed_may_goto)
-			emit(A64_MOV(1, r0, A64_R(0)), ctx);
+		emit_after_call(insn, ctx);
 		break;
 	}
 	/* indirect call of a bpf subprog, dst holds its address */
@@ -2503,14 +2811,14 @@ emit_cond_jmp:
 		 * counter and the private stack are callee saved.
 		 */
 		emit(A64_BLR(dst), ctx);
-		emit(A64_MOV(1, bpf2a64[BPF_REG_0], A64_R(0)), ctx);
+		emit_after_call(insn, ctx);
 		break;
 	/* tail call */
 	case BPF_JMP | BPF_TAIL_CALL:
 		if (emit_bpf_tail_call(ctx))
 			return -EFAULT;
 		break;
-	/* unwind_goto, cancel_goto. The verifier expanded may_goto. */
+	/* may_goto, unwind_goto, cancel_goto */
 	case BPF_JMP | BPF_JCOND:
 	case BPF_JMP32 | BPF_JCOND:
 	{
@@ -2518,9 +2826,18 @@ emit_cond_jmp:
 		/* 'call; unwind_goto; cancel_goto', and this is the second one */
 		bool after_unwind = cancel_goto && bpf_is_unwind_goto(insn - 1);
 		int landing[2] = { -1, -1 };
-		int ret_addr = ctx->idx - 1;
-		int j;
+		int ret_addr, j;
 
+		if (insn_is_jit_may_goto(insn)) {
+			emit(A64_SUBS_I(1, bpf2a64[MAY_GOTO_STATE], bpf2a64[MAY_GOTO_STATE],
+					BPF_MAY_GOTO_CNT_ONE), ctx);
+			if (!test_bit(i, ctx->tb))
+				emit(A64_B_(A64_COND_CS, 2), ctx);
+			/* build_may_goto_slowpath() writes the branch */
+			emit(A64_NOP, ctx);
+			break;
+		}
+		ret_addr = ctx->idx - after_call_len(ctx->prog, pad_goto_call(insn));
 		/*
 		 * The extable is sorted by address, and the entry of cancel_goto has
 		 * the lower one. So unwind_goto adds no entry when cancel_goto follows
@@ -2723,7 +3040,8 @@ emit_cond_jmp:
 		if (ret)
 			return ret;
 
-		if (BPF_MODE(insn->code) == BPF_PROBE_ATOMIC) {
+		if (BPF_MODE(insn->code) == BPF_PROBE_ATOMIC ||
+		    bpf_insn_maybe_misaligned(env, ctx->prog, i)) {
 			/*
 			 * A load-acquire reads into dst_reg, and a read-modify-write
 			 * carrying BPF_FETCH reads the old value into src_reg, or into
@@ -2916,7 +3234,7 @@ struct bpf_prog *bpf_int_jit_compile(struct bpf_verifier_env *env, struct bpf_pr
 
 	for (i = 1; i < prog->len; i++)
 		if (bpf_is_pad_goto(&prog->insnsi[i]) &&
-		    goto_after_helper(&prog->insnsi[i]))
+		    goto_has_landing(prog, &prog->insnsi[i]))
 			nr_landings++;
 	if (nr_landings) {
 		ctx.landing_ex = kvzalloc_objs(int, nr_landings);
@@ -2940,12 +3258,17 @@ struct bpf_prog *bpf_int_jit_compile(struct bpf_verifier_env *env, struct bpf_pr
 	if (priv_stack_ptr)
 		ctx.priv_sp_used = true;
 
+	for (i = 0; i < prog->len; i++)
+		prog->aux->num_exentries += bpf_insn_maybe_misaligned(env, prog, i);
+
+	plan_short_frame(&ctx);
+
 	/* Pass 1: Estimate the maximum image size.
 	 *
 	 * BPF line info needs ctx->offset[i] to be the offset of
 	 * instruction[i] in jited image, so build prologue first.
 	 */
-	if (build_prologue(&ctx, was_classic))
+	if (build_prologue(&ctx, was_classic, bpf_prog_cfi_stub(env, prog)))
 		goto out_off;
 
 	if (build_body(env, &ctx, extra_pass))
@@ -2992,7 +3315,7 @@ skip_init_ctx:
 	ctx.landing_idx = 0;
 	ctx.write = true;
 
-	build_prologue(&ctx, was_classic);
+	build_prologue(&ctx, was_classic, bpf_prog_cfi_stub(env, prog));
 
 	/* Record exentry_idx and body_idx before first build_body */
 	exentry_idx = ctx.exentry_idx;
@@ -4141,6 +4464,11 @@ bool bpf_jit_bypass_spec_v4(void)
 }
 
 bool bpf_jit_supports_timed_may_goto(void)
+{
+	return true;
+}
+
+bool bpf_jit_supports_may_goto_insn(void)
 {
 	return true;
 }

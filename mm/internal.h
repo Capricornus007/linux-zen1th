@@ -708,13 +708,16 @@ static inline bool folio_evictable(struct folio *folio)
 
 /*
  * Turn a non-refcounted page (->_refcount == 0) into refcounted with
- * a count of one.
+ * a count of one. Fully initialize the page before this call.
  */
 static inline void set_page_refcounted(struct page *page)
 {
 	VM_BUG_ON_PAGE(PageTail(page), page);
-	VM_BUG_ON_PAGE(page_ref_count(page), page);
-	set_page_count(page, 1);
+	/*
+	 * Speculative references (e.g., GUP-fast) must observe a fully
+	 * initialized page once they observe the refcount.
+	 */
+	page_ref_unfreeze(page, 1);
 }
 
 static inline void set_pages_refcounted(struct page *page, unsigned long nr_pages)
@@ -921,6 +924,7 @@ struct capture_control {
 	 * original allocation order so prep_new_page() is consistent.
 	 */
 	int order;
+	unsigned int alloc_flags;
 	struct page *page;
 };
 
@@ -1028,7 +1032,8 @@ void mlock_folio(struct folio *folio);
 static inline void mlock_vma_folio(struct folio *folio,
 				struct vm_area_struct *vma)
 {
-	if (vma_test(vma, VMA_LOCKED_BIT))
+	/* As with mlock_pte_range(), ZONE_DEVICE folios are never mlocked. */
+	if (vma_test(vma, VMA_LOCKED_BIT) && !folio_is_zone_device(folio))
 		mlock_folio(folio);
 }
 
@@ -1236,19 +1241,19 @@ extern struct workqueue_struct *mm_percpu_wq;
 
 #ifdef CONFIG_ARCH_WANT_BATCHED_UNMAP_TLB_FLUSH
 void try_to_unmap_flush(void);
-void try_to_unmap_flush_dirty(void);
 bool try_to_unmap_flush_pending(void);
+void try_to_unmap_flush_dirty(void);
 void flush_tlb_batched_pending(struct mm_struct *mm);
 #else
 static inline void try_to_unmap_flush(void)
 {
 }
-static inline void try_to_unmap_flush_dirty(void)
-{
-}
 static inline bool try_to_unmap_flush_pending(void)
 {
 	return false;
+}
+static inline void try_to_unmap_flush_dirty(void)
+{
 }
 static inline void flush_tlb_batched_pending(struct mm_struct *mm)
 {
@@ -1259,7 +1264,7 @@ extern const struct trace_print_flags pageflag_names[];
 extern const struct trace_print_flags vmaflag_names[];
 extern const struct trace_print_flags gfpflag_names[];
 
-void setup_zone_pageset(struct zone *zone);
+int setup_zone_pageset(struct zone *zone);
 
 struct migration_target_control {
 	int nid;		/* preferred node id */

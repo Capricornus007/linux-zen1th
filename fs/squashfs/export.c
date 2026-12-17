@@ -34,7 +34,7 @@
 #include "squashfs_helpers.h"
 #include "squashfs.h"
 
-s64 squashfs_inode_lookup_start(struct super_block *sb, u32 ino_num)
+s64 squashfs_get_lookup_block(struct super_block *sb, u32 ino_num)
 {
 	struct squashfs_sb_info *msblk = sb->s_fs_info;
 	s64 start;
@@ -67,7 +67,7 @@ s64 squashfs_inode_lookup_start(struct super_block *sb, u32 ino_num)
 		start = le64_to_cpu(msblk->inode_lookup_array[blk]);
 	}
 
-	if (start < msblk->lookup_table_start || start >= msblk->lookup_table)
+	if (start < msblk->lookup_blocks_start || start >= msblk->lookup_table)
 		return -EIO;
 
 	return start;
@@ -89,7 +89,7 @@ static long long squashfs_inode_lookup(struct super_block *sb, u32 ino_num)
 	if (ino_num == 0 || (ino_num - 1) >= msblk->inodes)
 		return -EINVAL;
 
-	start = squashfs_inode_lookup_start(sb, ino_num);
+	start = squashfs_get_lookup_block(sb, ino_num);
 	if (start < 0)
 		return start;
 

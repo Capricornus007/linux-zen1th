@@ -1142,6 +1142,10 @@ u64 btrfs_get_extent_allocation_hint(struct btrfs_inode *inode, u64 start,
 	struct extent_map_tree *em_tree = &inode->extent_tree;
 	struct extent_map *em;
 	u64 alloc_hint = 0;
+	u64 last_alloc = READ_ONCE(inode->last_alloc);
+
+	if (btrfs_is_zoned(inode->root->fs_info) && last_alloc)
+		return last_alloc;
 
 	read_lock(&em_tree->lock);
 	em = btrfs_search_extent_mapping(em_tree, start, num_bytes);
@@ -1256,7 +1260,6 @@ static int cow_one_range(struct btrfs_inode *inode, struct folio *locked_folio,
 			btrfs_drop_extent_map_range(inode, file_offset,
 						    cur_end, false);
 	}
-	btrfs_put_ordered_extent(ordered);
 	btrfs_dec_block_group_reservations(fs_info, ins->objectid);
 	/*
 	 * Error handling for btrfs_reloc_clone_csums().
@@ -1265,13 +1268,23 @@ static int cow_one_range(struct btrfs_inode *inode, struct folio *locked_folio,
 	 * The accounting will be done by ordered extents.
 	 */
 	if (unlikely(ret < 0)) {
-		btrfs_cleanup_ordered_extents(inode, file_offset, cur_len);
+		/*
+		 * Clear EXTENT_DELALLOC (decrementing outstanding_extents) and
+		 * finish folio dirty/writeback state before marking the ordered
+		 * extent finished. Otherwise btrfs_finish_one_ordered() (which
+		 * skips extent locking on BTRFS_ORDERED_IOERR) can run
+		 * btrfs_remove_ordered_extent() while outstanding_extents still
+		 * accounts for EXTENT_DELALLOC, leaving a retained metadata
+		 * reservation in inode->block_rsv that is never released.
+		 */
 		extent_clear_unlock_delalloc(inode, file_offset, cur_end, locked_folio, cached,
 					     EXTENT_LOCKED | EXTENT_DELALLOC,
 					     PAGE_UNLOCK | PAGE_START_WRITEBACK |
 					     PAGE_END_WRITEBACK);
+		btrfs_finish_ordered_extent(ordered, file_offset, cur_len, false);
 		mapping_set_error(inode->vfs_inode.i_mapping, -EIO);
 	}
+	btrfs_put_ordered_extent(ordered);
 	*ret_alloc_size = cur_len;
 	return ret;
 
@@ -1409,6 +1422,9 @@ static noinline int cow_file_range(struct btrfs_inode *inode,
 				wait_on_bit_io(&inode->root->fs_info->flags,
 					       BTRFS_FS_NEED_ZONE_FINISH,
 					       TASK_UNINTERRUPTIBLE);
+				ret = BTRFS_FS_ERROR(fs_info);
+				if (unlikely(ret))
+					goto out_unlock;
 				continue;
 			}
 			if (done_offset) {
@@ -1641,19 +1657,31 @@ static noinline int run_delalloc_cow(struct btrfs_inode *inode,
 				     struct folio *locked_folio, u64 start,
 				     u64 end, struct writeback_control *wbc)
 {
+	const u64 orig_start = start;
 	u64 done_offset = end;
+	u64 unlock_end;
 	int ret;
 
 	while (start <= end) {
 		ret = cow_file_range(inode, locked_folio, start, end,
 				     &done_offset, COW_FILE_RANGE_KEEP_LOCKED);
 		if (ret)
-			return ret;
+			goto error;
 		extent_write_locked_range(&inode->vfs_inode, locked_folio,
 					  start, done_offset, wbc);
 		start = done_offset + 1;
 	}
 
+	return 1;
+
+error:
+	if (start == orig_start || !locked_folio)
+		return ret;
+
+	unlock_end = min_t(u64, end + 1, folio_next_pos(locked_folio));
+	if (start < unlock_end)
+		btrfs_folio_end_lock(inode->root->fs_info, locked_folio, start,
+				     unlock_end - start);
 	return 1;
 }
 
@@ -1884,7 +1912,7 @@ static int nocow_one_range(struct btrfs_inode *inode, struct folio *locked_folio
 			   struct can_nocow_file_extent_args *nocow_args,
 			   u64 file_pos, bool is_prealloc)
 {
-	struct btrfs_ordered_extent *ordered;
+	struct btrfs_ordered_extent *ordered = NULL;
 	const u64 len = nocow_args->file_extent.num_bytes;
 	const u64 end = file_pos + len - 1;
 	int ret = 0;
@@ -1914,29 +1942,43 @@ static int nocow_one_range(struct btrfs_inode *inode, struct folio *locked_folio
 		goto error;
 	}
 
-	if (btrfs_is_data_reloc_root(inode->root))
+	if (btrfs_is_data_reloc_root(inode->root)) {
 		/*
 		 * Errors are handled later, as we must prevent
 		 * extent_clear_unlock_delalloc() in error handler from freeing
 		 * metadata of the created ordered extent.
 		 */
 		ret = btrfs_reloc_clone_csums(ordered);
-	btrfs_put_ordered_extent(ordered);
+		if (ret < 0)
+			goto error;
+	}
 
-	if (ret < 0)
-		goto error;
+	btrfs_put_ordered_extent(ordered);
 	extent_clear_unlock_delalloc(inode, file_pos, end, locked_folio, cached,
 				     EXTENT_LOCKED | EXTENT_DELALLOC |
 				     EXTENT_CLEAR_DATA_RESV, 0);
 	return ret;
 
 error:
-	btrfs_cleanup_ordered_extents(inode, file_pos, len);
+	/*
+	 * Clear EXTENT_DELALLOC (decrementing outstanding_extents) and finish
+	 * folio dirty/writeback state before marking the ordered extent
+	 * finished. Otherwise btrfs_finish_one_ordered() (which skips extent
+	 * locking on BTRFS_ORDERED_IOERR) can run btrfs_remove_ordered_extent()
+	 * while outstanding_extents still accounts for EXTENT_DELALLOC, leaving
+	 * a retained metadata reservation in inode->block_rsv that is never
+	 * released.
+	 */
 	extent_clear_unlock_delalloc(inode, file_pos, end, locked_folio, cached,
 				     EXTENT_LOCKED | EXTENT_DELALLOC |
 				     EXTENT_CLEAR_DATA_RESV,
 				     PAGE_UNLOCK | PAGE_START_WRITEBACK |
 				     PAGE_END_WRITEBACK);
+	if (!IS_ERR_OR_NULL(ordered)) {
+		btrfs_finish_ordered_extent(ordered, file_pos, len, false);
+		btrfs_put_ordered_extent(ordered);
+	}
+
 	btrfs_err(inode->root->fs_info,
 		  "%s failed, root=%lld inode=%llu start=%llu len=%llu: %pe",
 		  __func__, btrfs_root_id(inode->root), btrfs_ino(inode),
@@ -2152,7 +2194,13 @@ must_cow:
 		}
 		cur_offset = extent_end;
 	}
-	btrfs_release_path(path);
+
+	/*
+	 * Not needed anymore, so no need to hold allocated memory while falling
+	 * back to COW (if needed) and calling extent_clear_unlock_delalloc().
+	 */
+	btrfs_free_path(path);
+	path = NULL;
 
 	if (cur_offset <= end && cow_start == (u64)-1)
 		cow_start = cur_offset;
@@ -2174,10 +2222,12 @@ must_cow:
 	 */
 	extent_clear_unlock_delalloc(inode, start, end, locked_folio, NULL, 0, PAGE_UNLOCK);
 
-	btrfs_free_path(path);
 	return 0;
 
 error:
+	btrfs_free_path(path);
+	path = NULL;
+
 	if (cow_start == (u64)-1) {
 		/*
 		 * case a)
@@ -2233,10 +2283,14 @@ error:
 
 	if (oe_cleanup_len) {
 		const u64 oe_cleanup_end = oe_cleanup_start + oe_cleanup_len - 1;
+
 		btrfs_cleanup_ordered_extents(inode, oe_cleanup_start, oe_cleanup_len);
+		/*
+		 * EXTENT_LOCKED and EXTENT_DELALLOC were already cleared by
+		 * nocow_one_range() or fallback_to_cow(), so don't pass them.
+		 */
 		extent_clear_unlock_delalloc(inode, oe_cleanup_start, oe_cleanup_end,
-					     locked_folio, NULL,
-					     EXTENT_LOCKED | EXTENT_DELALLOC,
+					     locked_folio, NULL, 0,
 					     PAGE_UNLOCK | PAGE_START_WRITEBACK |
 					     PAGE_END_WRITEBACK);
 	}
@@ -2259,7 +2313,6 @@ error:
 					     PAGE_END_WRITEBACK);
 		btrfs_qgroup_free_data(inode, NULL, untouched_start, untouched_len, NULL);
 	}
-	btrfs_free_path(path);
 	btrfs_err(fs_info,
 "%s failed, root=%llu inode=%llu start=%llu len=%llu cur_offset=%llu oe_cleanup=%llu oe_cleanup_len=%llu untouched_start=%llu untouched_len=%llu: %pe",
 		  __func__, btrfs_root_id(inode->root), btrfs_ino(inode),
@@ -3945,7 +3998,7 @@ static int btrfs_init_file_extent_tree(struct btrfs_inode *inode)
 	return 0;
 }
 
-static int btrfs_add_inode_to_root(struct btrfs_inode *inode, bool prealloc)
+static int btrfs_add_inode_to_root(struct btrfs_inode *inode)
 {
 	struct btrfs_root *root = inode->root;
 	struct btrfs_inode *existing;
@@ -3955,18 +4008,11 @@ static int btrfs_add_inode_to_root(struct btrfs_inode *inode, bool prealloc)
 	if (inode_unhashed(&inode->vfs_inode))
 		return 0;
 
-	if (prealloc) {
-		ret = xa_reserve(&root->inodes, ino, GFP_NOFS);
-		if (ret)
-			return ret;
-	}
-
-	existing = xa_store(&root->inodes, ino, inode, GFP_ATOMIC);
+	existing = xa_store(&root->inodes, ino, inode, GFP_NOFS);
 
 	if (xa_is_err(existing)) {
 		ret = xa_err(existing);
 		ASSERT(ret != -EINVAL);
-		ASSERT(ret != -ENOMEM);
 		return ret;
 	} else if (existing) {
 		WARN_ON(!(inode_state_read_once(&existing->vfs_inode) & (I_WILL_FREE | I_FREEING)));
@@ -4185,7 +4231,7 @@ cache_acl:
 
 	btrfs_sync_inode_flags_to_i_flags(inode);
 
-	ret = btrfs_add_inode_to_root(inode, true);
+	ret = btrfs_add_inode_to_root(inode);
 	if (ret)
 		goto out;
 
@@ -6230,7 +6276,11 @@ static loff_t btrfs_dir_llseek(struct file *file, loff_t offset, int whence)
 	if (ret)
 		return ret;
 
-	return generic_file_llseek(file, offset, whence);
+	/* nfsd's files are parked at LLONG_MAX, above s_maxbytes on 32-bit. */
+	return generic_file_llseek_size(file, offset, whence,
+					max(file_inode(file)->i_sb->s_maxbytes,
+					    dir_eof_pos(file)),
+					i_size_read(file_inode(file)));
 }
 
 struct dir_entry {
@@ -6313,6 +6363,22 @@ again:
 			continue;
 		di = btrfs_item_ptr(leaf, path->slots[0], struct btrfs_dir_item);
 		name_len = btrfs_dir_name_len(leaf, di);
+		/* An actor that doesn't sleep is fine with the path held. */
+		if (ctx->atomic) {
+			name_ptr = private->filldir_buf;
+			read_extent_buffer(leaf, name_ptr,
+					   (unsigned long)(di + 1), name_len);
+			ftype = btrfs_dir_flags_to_ftype(btrfs_dir_flags(leaf, di));
+			btrfs_dir_item_key_to_cpu(leaf, di, &location);
+			ctx->pos = found_key.offset;
+			if (!dir_emit(ctx, name_ptr, name_len, location.objectid,
+				      fs_ftype_to_dtype(ftype))) {
+				btrfs_release_path(path);
+				goto nopos;
+			}
+			ctx->pos++;
+			continue;
+		}
 		if ((total_len + sizeof(struct dir_entry) + name_len) >=
 		    PAGE_SIZE) {
 			btrfs_release_path(path);
@@ -6373,6 +6439,7 @@ again:
 		ctx->pos = LLONG_MAX;
 	else
 		ctx->pos = INT_MAX;
+	ctx->eof = true;
 nopos:
 	ret = 0;
 err:
@@ -6805,7 +6872,7 @@ int btrfs_create_new_inode(struct btrfs_trans_handle *trans,
 		}
 	}
 
-	ret = btrfs_add_inode_to_root(BTRFS_I(inode), false);
+	ret = btrfs_add_inode_to_root(BTRFS_I(inode));
 	if (WARN_ON(ret)) {
 		/* Shouldn't happen, we used xa_reserve() before. */
 		btrfs_abort_transaction(trans, ret);
@@ -8037,6 +8104,7 @@ struct inode *btrfs_alloc_inode(struct super_block *sb)
 	ei->new_delalloc_bytes = 0;
 	ei->defrag_bytes = 0;
 	ei->disk_i_size = 0;
+	ei->last_alloc = 0;
 	ei->flags = 0;
 	ei->ro_flags = 0;
 	/*
@@ -8048,7 +8116,7 @@ struct inode *btrfs_alloc_inode(struct super_block *sb)
 	ei->dir_index = 0;
 	ei->last_unlink_trans = 0;
 	ei->last_reflink_trans = 0;
-	ei->last_log_commit = 0;
+	ei->last_log_commit = -1;
 
 	spin_lock_init(&ei->lock);
 	ei->outstanding_extents = 0;
@@ -8269,6 +8337,14 @@ static int btrfs_rename_exchange(struct inode *old_dir,
 	    (old_ino != BTRFS_FIRST_FREE_OBJECTID ||
 	     new_ino != BTRFS_FIRST_FREE_OBJECTID))
 		return -EXDEV;
+
+	/*
+	 * Subvolume stubs, created with new_simple_dir(), have no associated
+	 * inode so we can not rename exchange.
+	 */
+	if (old_ino == BTRFS_EMPTY_SUBVOL_DIR_OBJECTID ||
+	    new_ino == BTRFS_EMPTY_SUBVOL_DIR_OBJECTID)
+		return -EPERM;
 
 	ret = fscrypt_setup_filename(old_dir, &old_dentry->d_name, 0, &old_fname);
 	if (ret)
@@ -10712,6 +10788,7 @@ static const struct inode_operations btrfs_dir_inode_operations = {
 };
 
 static const struct file_operations btrfs_dir_file_operations = {
+	.fop_flags	= FOP_DIR_EOF64,
 	.llseek		= btrfs_dir_llseek,
 	.read		= generic_read_dir,
 	.iterate_shared	= btrfs_real_readdir,

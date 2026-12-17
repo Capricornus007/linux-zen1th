@@ -491,10 +491,24 @@ void extent_clear_unlock_delalloc(struct btrfs_inode *inode, u64 start, u64 end,
 				  struct extent_state **cached,
 				  u32 clear_bits, unsigned long page_ops)
 {
-	btrfs_clear_extent_bit(&inode->io_tree, start, end, clear_bits, cached);
+	if (clear_bits != 0)
+		btrfs_clear_extent_bit(&inode->io_tree, start, end, clear_bits,
+				       cached);
 
-	__process_folios_contig(inode->vfs_inode.i_mapping, locked_folio, start,
-				end, page_ops);
+	if (page_ops != 0) {
+		/*
+		 * If we only target the locked folio and the only page op is
+		 * PAGE_UNLOCK, we don't have anything to do, so avoid doing
+		 * page cache folio lookup.
+		 */
+		if (page_ops == PAGE_UNLOCK && locked_folio &&
+		    start >= folio_pos(locked_folio) &&
+		    end < folio_next_pos(locked_folio))
+			return;
+
+		__process_folios_contig(inode->vfs_inode.i_mapping, locked_folio,
+					start, end, page_ops);
+	}
 }
 
 static bool btrfs_verify_folio(struct fsverity_info *vi, struct folio *folio,
@@ -1746,6 +1760,14 @@ static noinline_for_stack int writepage_delalloc(struct btrfs_inode *inode,
 			u64 start = page_start + (start_bit << fs_info->sectorsize_bits);
 			u32 len = (end_bit - start_bit) << fs_info->sectorsize_bits;
 
+			/*
+			 * The blocks are not going to be submitted, so they
+			 * must not stay dirty. Otherwise they are written back
+			 * later without an ordered extent, or worse, with this
+			 * one if it is still around, and invalidating the folio
+			 * would account for them again.
+			 */
+			btrfs_folio_clamp_finish_io(fs_info, folio, start, len);
 			btrfs_mark_ordered_io_finished(inode, start, len, false);
 		}
 		return ret;
@@ -1955,11 +1977,8 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
 			 * there must be an ordered extent.
 			 */
 			ASSERT(ordered != NULL);
-			spin_lock(&inode->ordered_tree_lock);
-			set_bit(BTRFS_ORDERED_TRUNCATED, &ordered->flags);
-			ordered->truncated_len = min(ordered->truncated_len,
-						     cur - ordered->file_offset);
-			spin_unlock(&inode->ordered_tree_lock);
+			btrfs_mark_ordered_extent_truncated(ordered,
+							    cur - ordered->file_offset);
 			btrfs_put_ordered_extent(ordered);
 
 			btrfs_mark_ordered_io_finished(inode, cur, fs_info->sectorsize, true);

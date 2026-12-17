@@ -607,6 +607,7 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
 	struct bdi_writeback *new_wb = container_of(work, struct bdi_writeback,
 						    switch_work);
 	struct inode_switch_wbs_context *isw, *next_isw;
+	struct backing_dev_info *bdi = new_wb->bdi;
 	struct llist_node *list;
 
 	list = llist_del_all(&new_wb->switch_wbs_ctxs);
@@ -619,9 +620,12 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
 
 	/*
 	 * Grab our reference to wb so that it cannot get freed under us
-	 * after we process all the isw items.
+	 * after we process all the isw items. wb_get() is a no-op for the
+	 * root wb, so also grab a reference to the bdi. That keeps the root
+	 * wb alive as well.
 	 */
 	wb_get(new_wb);
+	bdi_get(bdi);
 	/*
 	 * In addition to synchronizing among switchers, I_WB_SWITCH
 	 * tells the RCU protected stat update paths to grab the i_page
@@ -636,6 +640,7 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
 	/* @new_wb may have been replaced while the switches were queued */
 	cgwb_kick_replaced(new_wb);
 	wb_put(new_wb);
+	bdi_put(bdi);
 }
 
 static bool inode_prepare_wbs_switch(struct inode *inode,
@@ -2653,8 +2658,8 @@ static void __wakeup_flusher_threads_bdi(struct backing_dev_info *bdi,
 		wb_start_writeback(wb, reason);
 }
 
-void wakeup_flusher_threads_bdi(struct backing_dev_info *bdi,
-				enum wb_reason reason)
+static void wakeup_flusher_threads_bdi(struct backing_dev_info *bdi,
+				       enum wb_reason reason)
 {
 	rcu_read_lock();
 	__wakeup_flusher_threads_bdi(bdi, reason);
@@ -3205,6 +3210,38 @@ int write_inode_now(struct inode *inode, int sync)
 	return writeback_single_inode(inode, &wbc);
 }
 EXPORT_SYMBOL(write_inode_now);
+
+/**
+ * writeback_inode - write an inode to disk without waiting
+ * @inode: the inode to write
+ *
+ * Write an inode and its data to disk without waiting for I/O to
+ * complete. Sets I_SYNC, waiting for it if writeback is already running,
+ * so the flusher does not write the inode at the same time.
+ *
+ * Note: sets for_sync, so only for filesystems that do not rely on a later
+ * ->sync_fs() for that flag.
+ *
+ * Return: 0 on success or a negative error code.
+ */
+int writeback_inode(struct inode *inode)
+{
+	struct writeback_control wbc = {
+		.nr_to_write = LONG_MAX,
+		.sync_mode = WB_SYNC_ALL,
+		.range_start = 0,
+		.range_end = LLONG_MAX,
+		.for_sync = 1,	/* don't wait for completion */
+	};
+
+	might_sleep();
+
+	if (!mapping_can_writeback(inode->i_mapping))
+		wbc.nr_to_write = 0;
+
+	return writeback_single_inode(inode, &wbc);
+}
+EXPORT_SYMBOL_GPL(writeback_inode);
 
 /**
  * sync_inode_metadata - write an inode to disk

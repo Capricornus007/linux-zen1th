@@ -289,10 +289,6 @@ static inline int squashfs_block_size(u32 size, s32 block_size)
 	if ((size & ~SQUASHFS_COMPRESSED_BIT_BLOCK) > block_size)
 		return -EIO;
 
-	/* a block can't be both full size and compressed */
-	if (size == block_size)
-		return -EIO;
-
 	/* a zero size block will never have SQUASHFS_COMPRESSED_BIT_BLOCK set */
 	if (size == SQUASHFS_COMPRESSED_BIT_BLOCK)
 		return -EIO;

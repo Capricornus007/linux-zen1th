@@ -217,7 +217,11 @@ static int io_net_import_vec(struct io_kiocb *req, struct io_async_msghdr *iomsg
 	struct iovec *iov;
 	int ret, nr_segs;
 
+	ret = io_vec_reserve(&iomsg->vec, uvec_seg);
+	if (unlikely(ret))
+		return ret;
 	if (iomsg->vec.iovec) {
+		io_req_set_flags(req, REQ_F_NEED_CLEANUP);
 		nr_segs = iomsg->vec.nr;
 		iov = iomsg->vec.iovec;
 	} else {
@@ -391,6 +395,28 @@ static int io_sendmsg_setup(struct io_kiocb *req, const struct io_uring_sqe *sqe
 #define SENDMSG_FLAGS (IORING_RECVSEND_POLL_FIRST | IORING_RECVSEND_BUNDLE | \
 			IORING_SEND_VECTORIZED | IORING_RECVSEND_FIXED_BUF)
 
+/*
+ * A send with just a buffer and a length has nothing to carry across a
+ * retry that isn't already in io_sr_msg, so it doesn't need the async
+ * msghdr. io_send() sets one up on the stack instead.
+ */
+static bool io_send_is_plain(struct io_kiocb *req, const struct io_uring_sqe *sqe)
+{
+	struct io_sr_msg *sr = io_kiocb_to_cmd(req, struct io_sr_msg);
+
+	if (sr->flags & (IORING_RECVSEND_FIXED_BUF | IORING_SEND_VECTORIZED |
+			 IORING_RECVSEND_BUNDLE))
+		return false;
+	if (req->flags & REQ_F_BUFFER_SELECT)
+		return false;
+	if (sr->msg_flags & MSG_WAITALL)
+		return false;
+	if (READ_ONCE(sqe->addr2) || READ_ONCE(sqe->__pad3[0]))
+		return false;
+	sr->buf = u64_to_user_ptr(READ_ONCE(sqe->addr));
+	return true;
+}
+
 int io_sendmsg_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 {
 	struct io_sr_msg *sr = io_kiocb_to_cmd(req, struct io_sr_msg);
@@ -425,6 +451,14 @@ int io_sendmsg_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe)
 
 	if (io_is_compat(req->ctx))
 		sr->msg_flags |= MSG_CMSG_COMPAT;
+
+	if (req->opcode == IORING_OP_SEND && io_send_is_plain(req, sqe)) {
+		if (sr->len > MAX_RW_COUNT)
+			sr->len = MAX_RW_COUNT;
+		if (unlikely(!access_ok(sr->buf, sr->len)))
+			return -EFAULT;
+		return 0;
+	}
 
 	if (unlikely(!io_msg_alloc_async(req)))
 		return -ENOMEM;
@@ -549,6 +583,7 @@ int io_sendmsg(struct io_kiocb *req, unsigned int issue_flags)
 	struct io_async_msghdr *kmsg = req->async_data;
 	struct socket *sock;
 	unsigned flags;
+	size_t controllen;
 	int min_ret = 0;
 	int ret;
 
@@ -567,8 +602,11 @@ int io_sendmsg(struct io_kiocb *req, unsigned int issue_flags)
 		min_ret = iov_iter_count(&kmsg->msg.msg_iter);
 
 	kmsg->msg.msg_control_user = sr->msg_control;
+	controllen = kmsg->msg.msg_controllen;
 
 	ret = __sys_sendmsg_sock(sock, &kmsg->msg, flags);
+	/* compat cmsg conversion changes it, restore it for a retry */
+	kmsg->msg.msg_controllen = controllen;
 
 	if (ret < min_ret) {
 		if (ret == -EAGAIN && (issue_flags & IO_URING_F_NONBLOCK))
@@ -645,6 +683,7 @@ int io_send(struct io_kiocb *req, unsigned int issue_flags)
 	struct io_sr_msg *sr = io_kiocb_to_cmd(req, struct io_sr_msg);
 	struct io_async_msghdr *kmsg = req->async_data;
 	struct io_br_sel sel = { };
+	struct msghdr plain_msg, *msg;
 	struct socket *sock;
 	unsigned flags;
 	int min_ret = 0;
@@ -658,13 +697,21 @@ int io_send(struct io_kiocb *req, unsigned int issue_flags)
 	    (sr->flags & IORING_RECVSEND_POLL_FIRST))
 		return -EAGAIN;
 
-	if (req->flags & REQ_F_IMPORT_BUFFER) {
-		ret = io_import_reg_buf(req, &kmsg->msg.msg_iter,
-					(u64)(uintptr_t)sr->buf, sr->len,
-					ITER_SOURCE, issue_flags);
-		if (unlikely(ret))
-			return ret;
-		io_req_clear_flags(req, REQ_F_IMPORT_BUFFER);
+	if (!kmsg) {
+		/* plain send, see io_send_is_plain() */
+		plain_msg = (struct msghdr) { };
+		msg = &plain_msg;
+		iov_iter_ubuf(&msg->msg_iter, ITER_SOURCE, sr->buf, sr->len);
+	} else {
+		msg = &kmsg->msg;
+		if (req->flags & REQ_F_IMPORT_BUFFER) {
+			ret = io_import_reg_buf(req, &msg->msg_iter,
+						(u64)(uintptr_t)sr->buf, sr->len,
+						ITER_SOURCE, issue_flags);
+			if (unlikely(ret))
+				return ret;
+			io_req_clear_flags(req, REQ_F_IMPORT_BUFFER);
+		}
 	}
 
 	flags = sr->msg_flags;
@@ -685,11 +732,11 @@ retry_bundle:
 	 * then we complete the bundle sequence rather than continue on.
 	 */
 	if (flags & MSG_WAITALL || sr->flags & IORING_RECVSEND_BUNDLE)
-		min_ret = iov_iter_count(&kmsg->msg.msg_iter);
+		min_ret = iov_iter_count(&msg->msg_iter);
 
 	flags &= ~MSG_INTERNAL_SENDMSG_FLAGS;
-	kmsg->msg.msg_flags = flags;
-	ret = sock_sendmsg(sock, &kmsg->msg);
+	msg->msg_flags = flags;
+	ret = sock_sendmsg(sock, msg);
 	if (ret < min_ret) {
 		if (ret == -EAGAIN && (issue_flags & IO_URING_F_NONBLOCK))
 			return -EAGAIN;
@@ -713,7 +760,8 @@ retry_bundle:
 	if (!io_send_finish(req, kmsg, &sel))
 		goto retry_bundle;
 
-	io_req_msg_cleanup(req, issue_flags);
+	if (kmsg)
+		io_req_msg_cleanup(req, issue_flags);
 	return sel.val;
 }
 
@@ -903,7 +951,7 @@ static inline bool io_recv_finish(struct io_kiocb *req,
 		if (sr->mshot_len && sel->val >= sr->mshot_len)
 			sr->flags |= IORING_RECV_MSHOT_CAP;
 		/* bundle with no more immediate buffers, we're done */
-		if (req->flags & REQ_F_BL_EMPTY)
+		if (io_kbuf_is_empty(req, sel->buf_list))
 			goto finish;
 		/*
 		 * If more is available AND it was a full transfer, retry and
@@ -1207,6 +1255,9 @@ static int io_recv_buf_select(struct io_kiocb *req, struct io_async_msghdr *kmsg
 		len = arg.out_len;
 	} else {
 		len = sel->val;
+		/* if mshot limited, ensure we don't go over */
+		if (sr->flags & IORING_RECV_MSHOT_LIM)
+			len = min_not_zero(len, sr->mshot_total_len);
 
 		*sel = io_buffer_select(req, &len, sr->buf_group, issue_flags);
 		if (!sel->addr)
@@ -1235,6 +1286,7 @@ int io_recv(struct io_kiocb *req, unsigned int issue_flags)
 	int ret, min_ret = 0, consumed = 0;
 	bool force_nonblock = issue_flags & IO_URING_F_NONBLOCK;
 	bool mshot_finished;
+	unsigned int mshot_bytes = 0;
 	size_t len = 0;
 
 	sock = sock_from_file(req->file);
@@ -1248,6 +1300,9 @@ int io_recv(struct io_kiocb *req, unsigned int issue_flags)
 	flags = sr->msg_flags;
 	if (force_nonblock)
 		flags |= MSG_DONTWAIT;
+
+	/* the cap is per invocation, the last one may have left it set */
+	sr->flags &= ~IORING_RECV_MSHOT_CAP;
 
 	if (req->flags & REQ_F_IMPORT_BUFFER) {
 		ret = io_import_reg_buf(req, &kmsg->msg.msg_iter,
@@ -1320,6 +1375,13 @@ out_free:
 		ret = sr->done_io;
 	else
 		io_kbuf_recycle(req, sel.buf_list, issue_flags);
+
+	/* a non-bundle receive fills one buffer, which may be below the cap */
+	if (sr->mshot_len && ret > 0 && !(sr->flags & IORING_RECVSEND_BUNDLE)) {
+		mshot_bytes += ret;
+		if (mshot_bytes >= sr->mshot_len)
+			sr->flags |= IORING_RECV_MSHOT_CAP;
+	}
 
 	sel.val = ret;
 	if (!io_recv_finish(req, kmsg, &sel, mshot_finished, issue_flags, consumed))
@@ -1602,8 +1664,12 @@ int io_sendmsg_zc(struct io_kiocb *req, unsigned int issue_flags)
 		kmsg->msg.msg_flags = msg_flags;
 		ret = sock_sendmsg(sock, &kmsg->msg);
 	} else {
+		size_t controllen = kmsg->msg.msg_controllen;
+
 		kmsg->msg.msg_control_user = sr->msg_control;
 		ret = __sys_sendmsg_sock(sock, &kmsg->msg, msg_flags);
+		/* compat cmsg conversion changes it, restore it for a retry */
+		kmsg->msg.msg_controllen = controllen;
 	}
 
 	if (unlikely(ret < min_ret)) {

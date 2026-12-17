@@ -127,6 +127,7 @@ void bpf_gen__init(struct bpf_gen *gen, int log_level, int nr_progs, int nr_maps
 				 (nr_maps + max_func_ptr_maps + 1 + nr_kfuncs) * sizeof(int));
 	gen->prog_fds = add_data(gen, NULL, nr_progs * sizeof(int));
 	gen->log_level = log_level;
+	gen->nr_progs = nr_progs;
 	gen->nr_obj_maps = nr_maps;
 	gen->max_func_ptr_maps = max_func_ptr_maps;
 	/* their fds are closed like the fds of the maps of the object when loading fails */
@@ -135,11 +136,8 @@ void bpf_gen__init(struct bpf_gen *gen, int log_level, int nr_progs, int nr_maps
 	emit(gen, BPF_MOV64_REG(BPF_REG_6, BPF_REG_1));
 
 	/* bzero stack */
-	emit(gen, BPF_MOV64_REG(BPF_REG_1, BPF_REG_10));
-	emit(gen, BPF_ALU64_IMM(BPF_ADD, BPF_REG_1, -stack_sz));
-	emit(gen, BPF_MOV64_IMM(BPF_REG_2, stack_sz));
-	emit(gen, BPF_MOV64_IMM(BPF_REG_3, 0));
-	emit(gen, BPF_EMIT_CALL(BPF_FUNC_probe_read_kernel));
+	for (i = 0; i < stack_sz; i += 4)
+		emit(gen, BPF_ST_MEM(BPF_W, BPF_REG_10, -stack_sz + i, 0));
 
 	/*
 	 * jump over cleanup code below:
@@ -371,16 +369,10 @@ static void emit_sys_close_blob(struct bpf_gen *gen, int blob_off)
 	__emit_sys_close(gen);
 }
 
-int bpf_gen__finish(struct bpf_gen *gen, int nr_progs, int nr_maps)
+int bpf_gen__finish(struct bpf_gen *gen)
 {
 	int i;
 
-	if (nr_progs < gen->nr_progs || nr_maps != gen->nr_maps) {
-		pr_warn("nr_progs %d/%u nr_maps %d/%u mismatch\n",
-			nr_progs, gen->nr_progs, nr_maps, gen->nr_maps);
-		gen->error = -EFAULT;
-		return gen->error;
-	}
 	emit_sys_close_stack(gen, stack_off(btf_fd));
 	/* programs hold their maps with pointers to functions, nothing else needs them */
 	for (i = 0; i < gen->nr_func_ptr_maps; i++)
@@ -388,11 +380,11 @@ int bpf_gen__finish(struct bpf_gen *gen, int nr_progs, int nr_maps)
 	for (i = 0; i < gen->nr_progs; i++)
 		move_blob2ctx(gen,
 			      sizeof(struct bpf_loader_ctx) +
-			      sizeof(struct bpf_map_desc) * gen->nr_maps +
+			      sizeof(struct bpf_map_desc) * gen->nr_obj_maps +
 			      sizeof(struct bpf_prog_desc) * i +
 			      offsetof(struct bpf_prog_desc, prog_fd), 4,
 			      blob_prog_fd_off(gen, i));
-	for (i = 0; i < gen->nr_maps; i++)
+	for (i = 0; i < gen->nr_obj_maps; i++)
 		move_blob2ctx(gen,
 			      sizeof(struct bpf_loader_ctx) +
 			      sizeof(struct bpf_map_desc) * i +
@@ -492,7 +484,7 @@ void bpf_gen__map_create(struct bpf_gen *gen,
 {
 	int attr_size = offsetofend(union bpf_attr, map_extra);
 	bool close_inner_map_fd = false;
-	int map_create_attr, idx;
+	int map_create_attr;
 	union bpf_attr attr;
 
 	memset(&attr, 0, attr_size);
@@ -559,13 +551,9 @@ void bpf_gen__map_create(struct bpf_gen *gen,
 		 */
 		emit(gen, BPF_STX_MEM(BPF_W, BPF_REG_10, BPF_REG_7,
 				      stack_off(inner_map_fd)));
-	} else if (map_idx != gen->nr_maps) {
-		gen->error = -EDOM; /* internal bug */
-		return;
 	} else {
-		idx = gen->nr_maps++;
 		emit2(gen, BPF_LD_IMM64_RAW_FULL(BPF_REG_1, BPF_PSEUDO_MAP_IDX_VALUE,
-						 0, 0, 0, blob_fd_array_off(gen, idx)));
+						 0, 0, 0, blob_fd_array_off(gen, map_idx)));
 		emit(gen, BPF_STX_MEM(BPF_W, BPF_REG_1, BPF_REG_7, 0));
 	}
 	if (close_inner_map_fd)
@@ -700,6 +688,13 @@ static void emit_bpf_kallsyms_lookup_name(struct bpf_gen *gen, struct ksym_relo_
 	debug_ret(gen, "kallsyms_lookup_name(%s,%d)", relo->name, relo->kind);
 }
 
+/* Copies an fd to the next slot of the dense fd_array. R1 points to the slot. */
+static int add_dense_fd(struct bpf_gen *gen, int blob_off)
+{
+	move_blob2blob(gen, gen->dense_fds + gen->nr_dense_fds * sizeof(int), 4, blob_off);
+	return gen->nr_dense_fds++;
+}
+
 /* Expects:
  * BPF_REG_8 - pointer to instruction
  *
@@ -761,6 +756,14 @@ static void emit_relo_kfunc_btf(struct bpf_gen *gen, struct ksym_relo_desc *relo
 	emit(gen, BPF_JMP_IMM(BPF_JA, 0, 0, 1));
 	/* store index into insn[insn_idx].off */
 	emit(gen, BPF_ST_MEM(BPF_H, BPF_REG_8, offsetof(struct bpf_insn, off), btf_fd_idx));
+	if (gen->nr_dense_fds) {
+		/* the slot repeats the arena unless the kfunc is found in a module */
+		btf_fd_idx = add_dense_fd(gen, gen->dense_fds);
+		emit(gen, BPF_ALU64_IMM(BPF_ARSH, BPF_REG_7, 32));
+		emit(gen, BPF_JMP_IMM(BPF_JSLE, BPF_REG_7, 0, 2));
+		emit(gen, BPF_STX_MEM(BPF_W, BPF_REG_1, BPF_REG_7, 0));
+		emit(gen, BPF_ST_MEM(BPF_H, BPF_REG_8, offsetof(struct bpf_insn, off), btf_fd_idx));
+	}
 log:
 	if (!gen->log_level)
 		return;
@@ -1031,6 +1034,29 @@ static int add_entries(struct bpf_gen *gen, struct bpf_prog_load_opts *load_attr
 	return off;
 }
 
+/*
+ * gen->fd_array has holes and all maps, so it cannot go with fd_array_cnt.
+ * Put the fds of maps into the insns and pass another array: arena | kfuncs.
+ * The fds are copies. They are closed through gen->fd_array.
+ */
+static void add_dense_fd_array(struct bpf_gen *gen, int arena_idx, int insns, size_t insn_cnt)
+{
+	struct bpf_insn *insn;
+
+	for (insn = gen->data_start + insns; insn_cnt--; insn++) {
+		if (is_ldimm64_insn(insn) && insn->src_reg == BPF_PSEUDO_MAP_IDX)
+			insn->src_reg = BPF_PSEUDO_MAP_FD;
+		else if (is_ldimm64_insn(insn) && insn->src_reg == BPF_PSEUDO_MAP_IDX_VALUE)
+			insn->src_reg = BPF_PSEUDO_MAP_VALUE;
+		else
+			continue;
+		move_blob2blob(gen, (void *)&insn->imm - gen->data_start, 4,
+			       blob_fd_array_off(gen, insn->imm));
+	}
+	gen->dense_fds = add_data(gen, NULL, (1 + gen->relo_cnt) * sizeof(int));
+	add_dense_fd(gen, blob_fd_array_off(gen, arena_idx));
+}
+
 #define entry_field(entries, i, field) \
 	(entries + i * sizeof(struct bpf_prog_entry) + offsetof(struct bpf_prog_entry, field))
 
@@ -1041,7 +1067,7 @@ static int add_entries(struct bpf_gen *gen, struct bpf_prog_load_opts *load_attr
 void bpf_gen__prog_load(struct bpf_gen *gen,
 			enum bpf_prog_type prog_type, const char *prog_name,
 			const char *license, struct bpf_insn *insns, size_t insn_cnt,
-			struct bpf_prog_load_opts *load_attr)
+			struct bpf_prog_load_opts *load_attr, int arena_idx)
 {
 	int func_info_tot_sz = load_attr->func_info_cnt *
 			       load_attr->func_info_rec_size;
@@ -1054,11 +1080,13 @@ void bpf_gen__prog_load(struct bpf_gen *gen,
 	int i, entries = 0, entry_cnt = load_attr->entry_cnt, out = 0;
 	union bpf_attr attr;
 
+	if (arena_idx >= 0)
+		attr_size = offsetofend(union bpf_attr, fd_array_cnt);
 	if (entry_cnt) {
 		attr_size = offsetofend(union bpf_attr, entry_rec_size);
 	} else if (gen->has_entries) {
 		emit2(gen, BPF_LD_IMM64_RAW_FULL(BPF_REG_0, BPF_PSEUDO_MAP_IDX_VALUE,
-						 0, 0, 0, blob_prog_fd_off(gen, gen->nr_progs)));
+						 0, 0, 0, blob_prog_fd_off(gen, gen->prog_idx)));
 		emit(gen, BPF_LDX_MEM(BPF_W, BPF_REG_0, BPF_REG_0, 0));
 		out = emit_goto_unless(gen, BPF_JEQ, BPF_REG_0);
 	}
@@ -1069,7 +1097,10 @@ void bpf_gen__prog_load(struct bpf_gen *gen,
 	/* add insns to blob of bytes */
 	insns_off = add_data(gen, insns, insn_cnt * sizeof(struct bpf_insn));
 	pr_debug("gen: prog_load: prog_idx %u type %u insn off %d insns_cnt %zu license off %d\n",
-		 gen->nr_progs, prog_type, insns_off, insn_cnt, license_off);
+		 gen->prog_idx, prog_type, insns_off, insn_cnt, license_off);
+
+	if (arena_idx >= 0 && !gen->error)
+		add_dense_fd_array(gen, arena_idx, insns_off, insn_cnt);
 
 	/* convert blob insns to target endianness */
 	if (gen->swapped_endian && !gen->error) {
@@ -1171,6 +1202,13 @@ void bpf_gen__prog_load(struct bpf_gen *gen,
 				      offsetof(union bpf_attr, attach_btf_obj_fd)));
 	}
 	emit_relos(gen, insns_off);
+	if (gen->nr_dense_fds) {
+		emit_rel_store(gen, attr_field(prog_load_attr, fd_array), gen->dense_fds);
+		emit2(gen, BPF_LD_IMM64_RAW_FULL(BPF_REG_1, BPF_PSEUDO_MAP_IDX_VALUE, 0, 0, 0,
+						 attr_field(prog_load_attr, fd_array_cnt)));
+		emit(gen, BPF_ST_MEM(BPF_W, BPF_REG_1, 0, gen->nr_dense_fds));
+		gen->nr_dense_fds = 0;
+	}
 	/* emit PROG_LOAD command */
 	emit_sys_bpf(gen, BPF_PROG_LOAD, prog_load_attr, attr_size);
 	debug_ret(gen, "prog_load %s insn_cnt %d", attr.prog_name, attr.insn_cnt);
@@ -1187,7 +1225,7 @@ void bpf_gen__prog_load(struct bpf_gen *gen,
 		emit_check_err(gen);
 	/* remember prog_fd in the blob, if successful */
 	emit2(gen, BPF_LD_IMM64_RAW_FULL(BPF_REG_1, BPF_PSEUDO_MAP_IDX_VALUE,
-					 0, 0, 0, blob_prog_fd_off(gen, gen->nr_progs)));
+					 0, 0, 0, blob_prog_fd_off(gen, gen->prog_idx)));
 	emit(gen, BPF_STX_MEM(BPF_W, BPF_REG_1, BPF_REG_7, 0));
 	for (i = 0; i < entry_cnt; i++)
 		move_blob2blob(gen, blob_prog_fd_off(gen, load_attr->entries[i].prog_fd), 4,
@@ -1196,8 +1234,6 @@ void bpf_gen__prog_load(struct bpf_gen *gen,
 		emit_label(gen, out);
 	if (entry_cnt)
 		gen->has_entries = true;
-	else
-		gen->nr_progs++;
 }
 
 /*

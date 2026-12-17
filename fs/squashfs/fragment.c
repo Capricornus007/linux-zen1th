@@ -29,7 +29,7 @@
 #include "squashfs_helpers.h"
 #include "squashfs.h"
 
-s64 squashfs_frag_lookup_start(struct super_block *sb, u32 fragment)
+s64 squashfs_get_fragment_block(struct super_block *sb, u32 fragment)
 {
 	struct squashfs_sb_info *msblk = sb->s_fs_info;
 	s64 start;
@@ -62,7 +62,7 @@ s64 squashfs_frag_lookup_start(struct super_block *sb, u32 fragment)
 		start = le64_to_cpu(msblk->fragment_index_array[block]);
 	}
 
-	if (start < msblk->fragment_table_start || start >= msblk->fragment_table)
+	if (start < msblk->fragment_blocks_start || start >= msblk->fragment_table)
 		return -EIO;
 
 	return start;
@@ -84,7 +84,7 @@ int squashfs_frag_lookup(struct super_block *sb, unsigned int fragment,
 	if (fragment >= msblk->fragments)
 		return -EIO;
 
-	start = squashfs_frag_lookup_start(sb, fragment);
+	start = squashfs_get_fragment_block(sb, fragment);
 	if (start < 0)
 		return start;
 
@@ -108,11 +108,12 @@ int squashfs_read_fragment_index_table(struct super_block *sb,
 	s32 length = squashfs_fragment_indexes_bytes(fragments);
 
 	/*
-	 * The computed size of the index table (length bytes) should exactly
-	 * match the table start and end points
+	 * Sanity check, length bytes should not extend into the next table -
+	 * this check also traps instances where fragment_table_start is
+	 * incorrectly larger than the next table start
 	 */
 	if (fragment_table_start >= next_table ||
-				length != (next_table - fragment_table_start))
+				length > (next_table - fragment_table_start))
 		return -EINVAL;
 
 	if (length <= (PAGE_SIZE * 4)) {

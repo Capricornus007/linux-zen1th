@@ -277,14 +277,15 @@ static void netfs_read_to_pagecache(struct netfs_io_request *rreq)
 		.cached_to[1]	= ULLONG_MAX,
 	};
 	struct fscache_occupancy *occ = &_occ;
-	struct bvecq *mark_bq = rreq->buffer.tail, *mark_pin;
+	struct bvecq *mark_bq = rreq->buffer.tail, *mark_pin = NULL;
 	unsigned int mark_offset = 0;
 	ssize_t size = rreq->len;
 	uoff_t start = rreq->start;
 	int ret = 0, mark_slot = 0;
 
 	/* Pin the bvecq whilst we mark folios for copying to the cache. */
-	mark_pin = bvecq_get(mark_bq);
+	if (mark_bq)
+		mark_pin = bvecq_get(mark_bq);
 
 	do {
 		int (*prepare_read)(struct netfs_io_subrequest *subreq) = NULL;

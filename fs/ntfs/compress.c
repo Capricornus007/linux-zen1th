@@ -408,9 +408,8 @@ do_next_tag:
 		/* Now calculate the length of the byte sequence. */
 		length = (pt & (0xfff >> lg)) + 3;
 
-		/* Advance destination position and verify it is in range. */
-		*dest_ofs += length;
-		if (*dest_ofs > do_sb_end)
+		/* Verify destination is in range. */
+		if (*dest_ofs + length > do_sb_end)
 			goto return_overflow;
 
 		/* The number of non-overlapping bytes. */
@@ -432,10 +431,13 @@ do_next_tag:
 			memcpy(dp_addr, dp_back_addr, max_non_overlap);
 			dp_addr += max_non_overlap;
 			dp_back_addr += max_non_overlap;
-			length -= max_non_overlap;
-			while (length--)
+			i = length - max_non_overlap;
+			while (i--)
 				*dp_addr++ = *dp_back_addr++;
 		}
+
+		/* Advance destination offset after the copy succeeds. */
+		*dest_ofs += length;
 
 		/* Advance source position and continue with the next token. */
 		cb += 2;
@@ -607,8 +609,15 @@ do_next_cb:
 	cb_end = cb + cb_size;
 
 	rl = NULL;
-	for (vcn = start_vcn, start_vcn += cb_clusters; vcn < start_vcn;
-			vcn++) {
+	vcn = start_vcn;
+	start_vcn += cb_clusters;
+	/*
+	 * A cb starting at or after EOF may be unallocated, so treat it
+	 * as sparse rather than failing the runlist lookup below.
+	 */
+	if (ntfs_cluster_to_bytes(vol, vcn) >= i_size)
+		goto sparse_cb;
+	for (; vcn < start_vcn; vcn++) {
 		bool is_retry = false;
 
 		if (!rl) {
@@ -667,6 +676,7 @@ lock_retry_remap:
 		cb_pos += vol->cluster_size;
 	}
 
+sparse_cb:
 	/* Release the lock if we took it. */
 	if (rl)
 		up_read(&ni->runlist.lock);
@@ -706,6 +716,8 @@ lock_retry_remap:
 			page = pages[cur_page];
 			if (page) {
 				memzero_page(page, cur_ofs, PAGE_SIZE - cur_ofs);
+				handle_bounds_compressed_page(page, i_size,
+							      initialized_size);
 				SetPageUptodate(page);
 				unlock_page(page);
 				if (cur_page == xpage)
@@ -800,7 +812,7 @@ lock_retry_remap:
 		 */
 		if (err) {
 			ntfs_error(vol->sb,
-				"ntfs_decompress() failed in inode 0x%llx with error code %i. Skipping this compression block.",
+				"ntfs_decompress() failed in inode 0x%llx with error code %i.",
 				ni->mft_no, -err);
 			/* Release the unfinished pages. */
 			for (; prev_cur_page < cur_page; prev_cur_page++) {
@@ -813,6 +825,7 @@ lock_retry_remap:
 					pages[prev_cur_page] = NULL;
 				}
 			}
+			nr_cbs = 0;
 		}
 	}
 

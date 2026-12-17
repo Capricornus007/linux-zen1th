@@ -41,7 +41,7 @@ static inline bool p4d_leaf(p4d_t p4d)		{ return false; }
 	set_pud((pud_t *)(p4dptr), (pud_t) { p4dval });			\
 })
 
-static __always_inline p4d_t p4dp_get(const p4d_t *p4dp)
+static inline p4d_t p4dp_get(const p4d_t *p4dp)
 {
 	p4d_t dummy = { 0 };
 

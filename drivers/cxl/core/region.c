@@ -772,7 +772,8 @@ static int free_hpa(struct cxl_region *cxlr)
 	if (!p->res)
 		return 0;
 
-	if (p->state >= CXL_CONFIG_ACTIVE)
+	/* Attached targets hold the current geometry, detach them first */
+	if (p->nr_targets)
 		return -EBUSY;
 
 	cxlr->hpa_range = DEFINE_RANGE(0, -1);
@@ -1153,14 +1154,6 @@ static int cxl_rr_ep_add(struct cxl_region_ref *cxl_rr,
 
 	if (!cxld->region) {
 		cxld->region = cxlr;
-
-		/*
-		 * Now that cxld->region is set the intermediate staging state
-		 * can be cleared.
-		 */
-		if (cxld == &cxled->cxld &&
-		    cxled->state == CXL_DECODER_STATE_AUTO_STAGED)
-			cxled->state = CXL_DECODER_STATE_AUTO;
 		get_device(&cxlr->dev);
 	}
 
@@ -2088,7 +2081,6 @@ static int cxl_region_attach_auto(struct cxl_region *cxlr,
 
 	p->targets[pos] = cxled;
 	cxled->pos = pos;
-	cxled->state = CXL_DECODER_STATE_AUTO_STAGED;
 	p->nr_targets++;
 
 	return 0;
@@ -2545,7 +2537,6 @@ static int cxl_region_remove_target(struct device *dev, void *data)
 	for (i = 0; i < p->interleave_ways; i++) {
 		if (p->targets[i] == cxled) {
 			p->nr_targets--;
-			cxled->state = CXL_DECODER_STATE_AUTO;
 			cxled->pos = -1;
 			p->targets[i] = NULL;
 
@@ -2562,7 +2553,7 @@ static int cxl_region_remove_target(struct device *dev, void *data)
  */
 static void cxl_cancel_auto_attach(struct cxl_endpoint_decoder *cxled)
 {
-	if (cxled->state != CXL_DECODER_STATE_AUTO_STAGED)
+	if (cxled->state != CXL_DECODER_STATE_AUTO)
 		return;
 
 	bus_for_each_dev(&cxl_bus_type, NULL, cxled, cxl_region_remove_target);
@@ -3225,27 +3216,13 @@ struct cxl_poison_context {
 	u64 offset;
 };
 
-/*
- * A device may answer a Get Poison List request with "physical address
- * specified is invalid" (-EFAULT). That answer is tolerated for a RAM
- * partition and the poison walk continues.
- */
-static inline bool poison_efault_forgiven(int rc, enum cxl_partition_mode mode)
-{
-	return rc == -EFAULT && mode == CXL_PARTMODE_RAM;
-}
-
 static int cxl_get_poison_unmapped(struct cxl_memdev *cxlmd,
 				   struct cxl_poison_context *ctx)
 {
 	struct cxl_dev_state *cxlds = cxlmd->cxlds;
 	const struct resource *res;
-	struct resource *p, *last;
 	u64 offset, length;
 	int rc = 0;
-
-	if (ctx->part < 0)
-		return 0;
 
 	/*
 	 * Collect poison for the remaining unmapped resources after
@@ -3253,18 +3230,18 @@ static int cxl_get_poison_unmapped(struct cxl_memdev *cxlmd,
 	 */
 	for (int i = ctx->part; i < cxlds->nr_partitions; i++) {
 		res = &cxlds->part[i].res;
-		for (p = res->child, last = NULL; p; p = p->sibling)
-			last = p;
-		if (last)
-			offset = last->end + 1;
+		if (i == ctx->part)
+			offset = ctx->offset;
 		else
 			offset = res->start;
 		length = res->end - offset + 1;
 		if (!length)
-			break;
-		rc = cxl_mem_get_poison(cxlmd, offset, length, NULL);
-		if (poison_efault_forgiven(rc, cxlds->part[i].mode))
 			continue;
+		rc = cxl_mem_get_poison(cxlmd, offset, length, NULL);
+		if (poison_efault_forgiven(rc, cxlds->part[i].mode)) {
+			rc = 0;
+			continue;
+		}
 		if (rc)
 			break;
 	}
@@ -3312,14 +3289,14 @@ static int poison_by_decoder(struct device *dev, void *arg)
 		rc = cxl_mem_get_poison(cxlmd, offset, length, cxled->cxld.region);
 		if (rc && !poison_efault_forgiven(rc, mode))
 			return rc;
+
+		ctx->offset = cxled->dpa_res->end + 1;
+		ctx->part = cxled->part;
 	}
 
 	/* Iterate until commit_end is reached */
-	if (cxled->cxld.id == ctx->port->commit_end) {
-		ctx->offset = cxled->dpa_res->end + 1;
-		ctx->part = cxled->part;
+	if (cxled->cxld.id == ctx->port->commit_end)
 		return 1;
-	}
 
 	return 0;
 }
@@ -4442,7 +4419,8 @@ static int first_mapped_decoder(struct device *dev, const void *data)
  * Runs in cxl_mem_probe context after successful endpoint probe, assumes the
  * simple case of single mapped decoder per memdev.
  */
-int cxl_memdev_attach_region(struct cxl_memdev *cxlmd)
+static int __cxl_memdev_attach_region(struct cxl_memdev *cxlmd,
+				      struct cxl_region **region_out)
 {
 	struct cxl_attach_region *attach =
 		container_of(cxlmd->attach, typeof(*attach), attach);
@@ -4451,10 +4429,6 @@ int cxl_memdev_attach_region(struct cxl_memdev *cxlmd)
 	struct cxl_region *cxlr;
 	int rc;
 
-	/* hold endpoint lock to setup autoremove of the region */
-	guard(device)(&endpoint->dev);
-	if (!endpoint->dev.driver)
-		return -ENXIO;
 	guard(rwsem_read)(&cxl_rwsem.region);
 	guard(rwsem_read)(&cxl_rwsem.dpa);
 
@@ -4489,16 +4463,34 @@ int cxl_memdev_attach_region(struct cxl_memdev *cxlmd)
 
 	/* Only teardown regions that pass validation, ignore the rest */
 	get_device(&cxlr->dev);
-	rc = devm_add_action_or_reset(&endpoint->dev,
-				      endpoint_unregister_region, cxlr);
-	if (rc)
+	rc = devm_add_action(&endpoint->dev, endpoint_unregister_region, cxlr);
+	if (rc) {
+		*region_out = cxlr;
 		return rc;
+	}
 
 	attach->hpa_range = (struct range) {
 		.start = cxlr->params.res->start,
 		.end = cxlr->params.res->end,
 	};
 	return 0;
+}
+
+int cxl_memdev_attach_region(struct cxl_memdev *cxlmd)
+{
+	struct cxl_port *endpoint = cxlmd->endpoint;
+	struct cxl_region *cxlr = NULL;
+	int rc;
+
+	/* hold endpoint lock to setup autoremove of the region */
+	guard(device)(&endpoint->dev);
+	if (!endpoint->dev.driver)
+		return -ENXIO;
+
+	rc = __cxl_memdev_attach_region(cxlmd, &cxlr);
+	if (cxlr)
+		endpoint_unregister_region(cxlr);
+	return rc;
 }
 EXPORT_SYMBOL_FOR_MODULES(cxl_memdev_attach_region, "cxl_mem");
 

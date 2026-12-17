@@ -230,6 +230,7 @@ static u32 inherit_from_parent(struct task_struct *parent,
 		struct task_struct *child;
 		u32 count = 0, total = 0, scan_count = 0;
 		for_each_child_task(parent, child) {
+			if (rcu_access_pointer(child->real_parent) != parent) break;
 			if (count >= BURST_CACHE_SAMPLE_LIMIT) break;
 			if (scan_count++ >= BURST_CACHE_SCAN_LIMIT) break;
 
@@ -267,17 +268,15 @@ static u32 inherit_from_ancestor_hub(struct task_struct *parent,
 		struct task_struct *direct_child;
 		u32 count = 0, total = 0, scan_count = 0;
 		for_each_child_task(ancestor, direct_child) {
+			if (rcu_access_pointer(direct_child->real_parent) != ancestor) break;
 			if (count >= BURST_CACHE_SAMPLE_LIMIT) break;
 			if (scan_count++ >= BURST_CACHE_SCAN_LIMIT) break;
 
 			struct task_struct *descendant = direct_child;
-			while (count_children_upto2(descendant) == 1) {
-				struct task_struct *next_descendant =
-					list_first_or_null_rcu(&descendant->children,
-											struct task_struct, sibling);
-				if (!next_descendant) break;
-				descendant = next_descendant;
-			}
+			for (struct task_struct *next_descendant;
+					(next_descendant = list_first_or_null_rcu(
+						&descendant->children, struct task_struct, sibling));
+					descendant = next_descendant) {}
 
 			if (!task_is_bore_eligible(descendant)) continue;
 			count++;
@@ -339,6 +338,8 @@ void task_fork_bore(struct task_struct *p,
 	ctx->credit_sleep  = 0;
 	ctx->stop_update   = false;
 	ctx->futex_waiting = false;
+	ctx->subtree.value = 0;
+	ctx->group.value   = 0;
 	update_penalty(p);
 	rcu_read_unlock();
 }
@@ -378,12 +379,12 @@ void __init sched_init_bore(void) {
 }
 
 static void readjust_all_task_weights(void) {
-	struct task_struct *task;
+	struct task_struct *process, *task;
 	struct rq *rq;
 	struct rq_flags rf;
 
 	scoped_guard(write_lock_irq, &tasklist_lock)
-	for_each_process(task) {
+	for_each_process_thread(process, task) {
 		if (!task_is_bore_eligible(task)) continue;
 		rq = task_rq_lock(task, &rf);
 		update_rq_clock(rq);

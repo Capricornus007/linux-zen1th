@@ -469,6 +469,12 @@ max_write_bio_folio_cnt	 Maximum number of pagecache folios in a write bio whose
 max_write_bio_entry_cnt	 Same as max_write_bio_folio_cnt, but for write bios of
 			 cached metadata blocks.
 			 Default: UINT_MAX, i.e. disabled.
+num_compress_pages	 Number of 4KB pages preallocated in the mempool for the
+			 intermediate pages of compression and decompression, i.e.
+			 the compressed pages of a cluster being written back, and
+			 the temporary pages of a cluster being read. Only available
+			 when CONFIG_F2FS_FS_COMPRESSION is enabled.
+			 Default: 512.
 ======================== ============================================================
 
 Usage
@@ -649,7 +655,7 @@ start block address of Main area with the zone size by reserving some segments
 in SSA area.
 
 Reference the following survey for additional technical details.
-https://wiki.linaro.org/WorkingGroups/Kernel/Projects/FlashCardSurvey
+https://web.archive.org/web/20171016194250/https://wiki.linaro.org/WorkingGroups/KernelArchived/Projects/FlashCardSurvey
 
 File System Metadata Structure
 ------------------------------

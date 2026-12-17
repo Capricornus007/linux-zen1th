@@ -106,7 +106,6 @@
 #include <linux/rmap.h>
 #include <linux/security.h>
 #include <linux/syscalls.h>
-#include <linux/sysctl.h>
 #include <linux/ctype.h>
 #include <linux/mm_inline.h>
 #include <linux/mmu_notifier.h>
@@ -130,28 +129,6 @@
 
 static struct kmem_cache *policy_cache;
 static struct kmem_cache *sn_cache;
-
-static int sysctl_max_shared_policy_count __read_mostly = 1024;
-
-#ifdef CONFIG_SYSCTL
-static const struct ctl_table mempolicy_sysctls[] = {
-	{
-		.procname	= "max_shared_policy_count",
-		.data		= &sysctl_max_shared_policy_count,
-		.maxlen		= sizeof(sysctl_max_shared_policy_count),
-		.mode		= 0644,
-		.proc_handler	= proc_dointvec_minmax,
-		.extra1		= SYSCTL_ONE,
-	},
-};
-
-static int __init mempolicy_sysctl_init(void)
-{
-	register_sysctl_init("vm", mempolicy_sysctls);
-	return 0;
-}
-subsys_initcall(mempolicy_sysctl_init);
-#endif
 
 /* Highest zone. An specific allocation for a zone below that is not
    policied. */
@@ -491,9 +468,13 @@ static int mpol_set_nodemask(struct mempolicy *pol,
 	if (!pol || pol->mode == MPOL_LOCAL)
 		return 0;
 
-	/* Check N_MEMORY */
-	nodes_and(nsc->mask1,
-		  cpuset_current_mems_allowed, node_states[N_MEMORY]);
+	/*
+	 * If we just offlined the last memory on a node, it might be gone from
+	 * N_MEMORY before cpuset updates mems_allowed. Just fail in that case.
+	 */
+	if (!nodes_and(nsc->mask1,
+		       cpuset_current_mems_allowed, node_states[N_MEMORY]))
+		return -EINVAL;
 
 	VM_BUG_ON(!nodes);
 
@@ -1854,7 +1835,7 @@ SYSCALL_DEFINE4(set_mempolicy_home_node, unsigned long, start, unsigned long, le
 	struct mempolicy *new, *old;
 	unsigned long end;
 	int err = -ENOENT;
-	VMA_ITERATOR(vmi, mm, start);
+	struct vma_iterator vmi;
 
 	start = untagged_addr(start);
 	if (start & ~PAGE_MASK)
@@ -1880,6 +1861,7 @@ SYSCALL_DEFINE4(set_mempolicy_home_node, unsigned long, start, unsigned long, le
 	if (end == start)
 		return 0;
 	mmap_write_lock(mm);
+	vma_iter_init(&vmi, mm, start);
 	prev = vma_prev(&vmi);
 	for_each_vma_range(vmi, vma, end) {
 		/*
@@ -1981,6 +1963,12 @@ static int kernel_migrate_pages(pid_t pid, unsigned long maxnode,
 		goto out;
 	}
 	get_task_struct(task);
+	rcu_read_unlock();
+
+	/* Exclude execve() until we have grabbed the MM from this task. */
+	err = down_read_killable(&task->signal->exec_update_lock);
+	if (err)
+		goto out_put;
 
 	err = -EINVAL;
 
@@ -1989,28 +1977,28 @@ static int kernel_migrate_pages(pid_t pid, unsigned long maxnode,
 	 * Use the regular "ptrace_may_access()" checks.
 	 */
 	if (!ptrace_may_access(task, PTRACE_MODE_READ_REALCREDS)) {
-		rcu_read_unlock();
 		err = -EPERM;
-		goto out_put;
+		goto out_unlock;
 	}
-	rcu_read_unlock();
 
 	task_nodes = cpuset_mems_allowed(task);
 	/* Is the user allowed to access the target nodes? */
 	if (!nodes_subset(*new, task_nodes) && !capable(CAP_SYS_NICE)) {
 		err = -EPERM;
-		goto out_put;
+		goto out_unlock;
 	}
 
 	task_nodes = cpuset_mems_allowed(current);
 	if (!nodes_and(*new, *new, task_nodes))
-		goto out_put;
+		goto out_unlock;
 
 	err = security_task_movememory(task);
 	if (err)
-		goto out_put;
+		goto out_unlock;
 
 	mm = get_task_mm(task);
+	up_read(&task->signal->exec_update_lock);
+
 	put_task_struct(task);
 
 	if (!mm) {
@@ -2027,6 +2015,8 @@ out:
 
 	return err;
 
+out_unlock:
+	up_read(&task->signal->exec_update_lock);
 out_put:
 	put_task_struct(task);
 	goto out;
@@ -3046,7 +3036,6 @@ static void sp_insert(struct shared_policy *sp, struct sp_node *new)
 	}
 	rb_link_node(&new->nd, parent, p);
 	rb_insert_color(&new->nd, &sp->root);
-	sp->nr_nodes++;
 }
 
 /* Find shared policy intersecting idx */
@@ -3206,7 +3195,6 @@ void mpol_put_task_policy(struct task_struct *task)
 static void sp_delete(struct shared_policy *sp, struct sp_node *n)
 {
 	rb_erase(&n->nd, &sp->root);
-	sp->nr_nodes--;
 	sp_free(n);
 }
 
@@ -3239,30 +3227,6 @@ static struct sp_node *sp_alloc(unsigned long start, unsigned long end,
 	return n;
 }
 
-static int sp_check_node_limit(struct shared_policy *sp, struct sp_node *n,
-			       pgoff_t start, pgoff_t end, bool new)
-{
-	unsigned long new_nodes = new ? 1 : 0;
-
-	if (n && n->start < start) {
-		/*
-		 * Splitting adds one node for the old policy. Otherwise,
-		 * check the successor.
-		 */
-		if (n->end > end)
-			new_nodes++;
-		else
-			n = rb_entry_safe(rb_next(&n->nd), struct sp_node, nd);
-	}
-	/* Without a new node, or with a whole node removed, the count cannot grow. */
-	if (!new_nodes || (n && n->end <= end))
-		return 0;
-
-	if (sp->nr_nodes + new_nodes > READ_ONCE(sysctl_max_shared_policy_count))
-		return -ENOMEM;
-	return 0;
-}
-
 /* Replace a policy range. */
 static int shared_policy_replace(struct shared_policy *sp, pgoff_t start,
 				 pgoff_t end, struct sp_node *new)
@@ -3274,31 +3238,7 @@ static int shared_policy_replace(struct shared_policy *sp, pgoff_t start,
 
 restart:
 	write_lock(&sp->lock);
-	if (new) {
-		/* Try to merge ranges with same policies. */
-		if (start) {
-			n = sp_lookup(sp, start - 1, start);
-			if (n && mpol_equal(n->policy, new->policy)) {
-				new->start = n->start;
-				start = new->start;
-			}
-		}
-		if (end != ULONG_MAX) {
-			n = sp_lookup(sp, end, end + 1);
-			if (n && mpol_equal(n->policy, new->policy)) {
-				new->end = n->end;
-				end = new->end;
-			}
-		}
-	}
 	n = sp_lookup(sp, start, end);
-
-	ret = sp_check_node_limit(sp, n, start, end, new);
-	if (ret) {
-		write_unlock(&sp->lock);
-		goto err_out;
-	}
-
 	/* Take care of old policies in the same range. */
 	while (n && n->start < end) {
 		struct rb_node *next = rb_next(&n->nd);
@@ -3370,7 +3310,6 @@ void mpol_shared_policy_init(struct shared_policy *sp, struct mempolicy *mpol)
 
 	sp->root = RB_ROOT;		/* empty tree == default mempolicy */
 	rwlock_init(&sp->lock);
-	sp->nr_nodes = 0;
 
 	if (mpol) {
 		struct sp_node *sn;

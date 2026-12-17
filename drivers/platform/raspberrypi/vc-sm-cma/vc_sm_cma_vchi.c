@@ -508,6 +508,6 @@ int vc_sm_vchi_client_vc_mem_req_reply(struct sm_instance *handle,
 {
 	return vc_sm_cma_vchi_send_msg(handle,
 				       VC_SM_MSG_TYPE_VC_MEM_REQUEST_REPLY,
-				       msg, sizeof(*msg), 0, 0, cur_trans_id,
+				       msg, sizeof(*msg), NULL, 0, cur_trans_id,
 				       0);
 }

@@ -97,6 +97,9 @@
 #define A64_PUSH(Rt, Rt2, Rn) A64_LS_PAIR(Rt, Rt2, Rn, -16, STORE, PRE_INDEX)
 /* Rt = Rn[0]; Rt2 = Rn[8]; Rn += 16; */
 #define A64_POP(Rt, Rt2, Rn)  A64_LS_PAIR(Rt, Rt2, Rn, 16, LOAD, POST_INDEX)
+/* Rn[offset] = Rt; Rn[offset + 8] = Rt2; */
+#define A64_STP(Rt, Rt2, Rn, offset) A64_LS_PAIR(Rt, Rt2, Rn, offset, STORE, OFFSET)
+#define A64_LDP(Rt, Rt2, Rn, offset) A64_LS_PAIR(Rt, Rt2, Rn, offset, LOAD, OFFSET)
 
 /* Load/store exclusive */
 #define A64_SIZE(sf) \
@@ -333,7 +336,7 @@
 #define A64_NOP    A64_HINT(AARCH64_INSN_HINT_NOP)
 
 /* DMB */
-#define A64_DMB_ISH aarch64_insn_gen_dmb(AARCH64_INSN_MB_ISH)
+#define A64_DMB_ISH aarch64_insn_gen_dmb(AARCH64_INSN_MB_SY)
 
 /* ADR */
 #define A64_ADR(Rd, offset) \

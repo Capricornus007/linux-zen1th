@@ -2892,6 +2892,14 @@ static struct slab_sheaf *__alloc_empty_sheaf(struct kmem_cache *s, gfp_t gfp,
 	if (unlikely(!sheaf))
 		return NULL;
 
+	/*
+	 * A queued rcu sheaf may only be referenced by an earlier rcu callback
+	 * in memory kmemleak doesn't scan (e.g. its own metadata). Never
+	 * report sheaves, but keep scanning the objects they hold.
+	 */
+	if (alloc_flags_allow_spinning(alloc_flags))
+		kmemleak_not_leak(sheaf);
+
 	sheaf->cache = s;
 
 	stat(s, SHEAF_ALLOC);
@@ -2905,7 +2913,8 @@ static inline struct slab_sheaf *alloc_empty_sheaf(struct kmem_cache *s,
 	if (alloc_flags & SLAB_ALLOC_NO_RECURSE)
 		return NULL;
 
-	gfp &= ~OBJCGS_CLEAR_MASK;
+	/* Keep __GFP_NOFAIL: kmem_cache_prefill_sheaf() has no fallback */
+	gfp &= ~OBJCGS_CLEAR_MASK | __GFP_NOFAIL;
 
 	return __alloc_empty_sheaf(s, gfp, alloc_flags, s->sheaf_capacity);
 }
@@ -4069,26 +4078,29 @@ static void *get_from_any_partial(struct kmem_cache *s, gfp_t gfp_flags,
 		zonelist = node_zonelist(mempolicy_slab_node(), gfp_flags);
 		for_each_zone_zonelist(zone, z, zonelist, highest_zoneidx) {
 			struct kmem_cache_node *n;
+			void *object;
 
 			n = get_node(s, zone_to_nid(zone));
+			if (!n)
+				continue;
 
-			if (n && cpuset_zone_allowed(zone, gfp_flags) &&
-					n->nr_partial > s->min_partial) {
+			/* Avoid acquiring callback_lock in kmalloc_nolock() */
+			if (allow_spin && !cpuset_zone_allowed(zone, gfp_flags))
+				continue;
 
-				void *object = get_from_partial_node(s, n,
-								gfp_flags, ac);
+			if (n->nr_partial <= s->min_partial)
+				continue;
 
-				if (object) {
-					/*
-					 * Don't check read_mems_allowed_retry()
-					 * here - if mems_allowed was updated in
-					 * parallel, that was a harmless race
-					 * between allocation and the cpuset
-					 * update
-					 */
-					return object;
-				}
-			}
+			object = get_from_partial_node(s, n, gfp_flags, ac);
+			if (object)
+				/*
+				 * Don't check read_mems_allowed_retry()
+				 * here - if mems_allowed was updated in
+				 * parallel, that was a harmless race
+				 * between allocation and the cpuset
+				 * update.
+				 */
+				return object;
 		}
 	} while (allow_spin && read_mems_allowed_retry(cpuset_mems_cookie));
 #endif	/* CONFIG_NUMA */
@@ -4843,9 +4855,12 @@ __pcs_replace_empty_main(struct kmem_cache *s, struct slub_percpu_sheaves *pcs,
 	/*
 	 * We don't want refills to rely on __GFP_NOFAIL or memalloc reserves to
 	 * succeed, nor to warn on failure. Leave that to the fallback.
+	 *
+	 * Dropping __GFP_NOFAIL isn't enough to get there: without
+	 * __GFP_NORETRY, the page allocator keeps retrying small allocations.
 	 */
 	gfp &= ~__GFP_NOFAIL;
-	gfp |= __GFP_NOMEMALLOC | __GFP_NOWARN;
+	gfp |= __GFP_NOMEMALLOC | __GFP_NOWARN | __GFP_NORETRY;
 
 	if (!empty) {
 		empty = alloc_empty_sheaf(s, gfp, alloc_flags);
@@ -5241,7 +5256,7 @@ static int __prefill_sheaf_pfmemalloc(struct kmem_cache *s,
 	if (gfp_pfmemalloc_allowed(gfp) || gfp & __GFP_NOFAIL) {
 		memalloc_allowed = true;
 		gfp_nomemalloc &= ~__GFP_NOFAIL;
-		gfp_nomemalloc |= __GFP_NOWARN;
+		gfp_nomemalloc |= __GFP_NORETRY | __GFP_NOWARN;
 	}
 
 	ret = refill_sheaf(s, sheaf, gfp_nomemalloc);
@@ -5571,7 +5586,7 @@ void *__do_kmalloc_node(kmem_buckets *b, gfp_t flags, int node,
 	void *ret;
 
 	if (unlikely(size > KMALLOC_MAX_CACHE_SIZE)) {
-		ret = __kmalloc_large_node_noprof(size, flags, node);
+		ret = ___kmalloc_large_node(size, flags, node);
 		trace_kmalloc(ac->caller_addr, ret, size,
 			      PAGE_SIZE << get_order(size), flags, node);
 		return ret;
@@ -7299,10 +7314,19 @@ void *kvrealloc_node_align_noprof(const void *p, DECL_TOKEN_PARAMS(size, token),
 		if (!n)
 			return NULL;
 
-		if (p) {
+		if (!ZERO_OR_NULL_PTR(p)) {
+			struct page *page = virt_to_page(p);
+			struct slab *slab = virt_to_slab(p);
+			size_t old_size;
+
+			if (!slab)
+				old_size = page_size(page);
+			else
+				old_size = get_orig_size(slab->slab_cache, (void *)p);
+
 			/* We already know that `p` is not a vmalloc address. */
 			kasan_disable_current();
-			memcpy(n, kasan_reset_tag(p), min(size, ksize(p)));
+			memcpy(n, kasan_reset_tag(p), min(size, old_size));
 			kasan_enable_current();
 
 			kfree(p);

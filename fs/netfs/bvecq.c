@@ -202,6 +202,7 @@ struct bvecq *bvecq_alloc_buffer2(size_t size, unsigned int pre_slots, gfp_t gfp
 {
 	struct bvecq *head = NULL, *tail = NULL;
 	size_t count = pre_slots + DIV_ROUND_UP(size, PAGE_SIZE);
+	bool got_page = false;
 
 	_enter("%zx,%zx,%u", size, count, pre_slots);
 
@@ -239,6 +240,8 @@ struct bvecq *bvecq_alloc_buffer2(size_t size, unsigned int pre_slots, gfp_t gfp
 			break;
 
 		unused = tail->max_slots - tail->nr_slots;
+		if (!unused)
+			continue; /* The pre-slots filled the first node. */
 
 		/* We can put pages[] at the tail of bv[] as the elements are
 		 * smaller and we won't overrun if the slots are filled in
@@ -260,7 +263,12 @@ struct bvecq *bvecq_alloc_buffer2(size_t size, unsigned int pre_slots, gfp_t gfp
 
 		bvecq_filled_to(tail, slot);
 		count -= got;
+		got_page = true;
 
+		/* TODO: If we got an OOM trying to allocate a bvecq, we should
+		 * probably stop allocating pages unless/until we have an
+		 * emergency pool of those also.
+		 */
 		if (unlikely(*flags & BVECQ_HIT_OOM) && (*flags & BVECQ_SHORT_OKAY))
 			break;
 	} while (count > 0);
@@ -275,7 +283,9 @@ pages_oom:
 		bvecq_put(tail);
 	}
 oom:
-	if (!head || (tail == head && head->nr_slots == pre_slots))
+	if (!head)
+		goto out;
+	if (!got_page && size > 0)
 		goto discard; /* Allocated no pages */
 	if (*flags & BVECQ_SHORT_OKAY)
 		goto out;
@@ -330,6 +340,8 @@ void bvecq_put(struct bvecq *bq)
 		for (int slot = 0; slot < bq->nr_slots; slot++)
 			bvecq_free_slot(bq, slot);
 		next = bq->next;
+		if (next && next->prev == bq)
+			next->prev = NULL;
 		netfs_stat_d(&netfs_n_bvecq);
 
 		if (bq->from_pool != BVECQ_USE_NO_POOL)
