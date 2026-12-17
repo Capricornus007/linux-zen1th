@@ -180,8 +180,10 @@ jobs:
             KBASE=${KVER%%-rc*}
             # 匿名 api.github.com 在 runner 上會 403 rate-limit（失敗曾被 || true 吞掉、
             # 誤報「官方尚無補丁」）——帶 GITHUB_TOKEN，且 API 失敗直接紅、不靜默退回。
+            # 2026-12-17：上游把 patches/testing 拆成 patches/{stable,additions,legacy}，
+            # 舊路徑 404 讓 merge-bot 連日紅（zen1th 卡 12-07 rc5）。改抓 patches/stable。
             BLIST_JSON=$(curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-              "https://api.github.com/repos/firelzrd/bore-scheduler/contents/patches/testing") \
+              "https://api.github.com/repos/firelzrd/bore-scheduler/contents/patches/stable") \
               || { echo "::error::bore-scheduler 檔列表 API 請求失敗"; exit 1; }
             BNAMES=$(printf '%s' "$BLIST_JSON" | jq -r '.[].name')
             # ① 先找完全對版（如 7.4-rc2）；② 沒有才取同版本線最新。
@@ -198,7 +200,7 @@ jobs:
             [ -n "$BLIST" ] || echo "::warning::BORE 官方確無 $KBASE 版本線補丁（列表已抓、無匹配檔）"
             if [ -n "$BLIST" ]; then
               echo "BORE 官方選中：$BLIST（next 基座 $KVER）"
-              curl -fsSLO "https://raw.githubusercontent.com/firelzrd/bore-scheduler/main/patches/testing/${BLIST}"
+              curl -fsSLO "https://raw.githubusercontent.com/firelzrd/bore-scheduler/main/patches/stable/${BLIST}"
               # 官方 patch 跟的是 vanilla rcN；next 在 rcN 之後還會重構調度器。
               # 實測 7.4-rc1 官方 patch 對 next 7.4-rc3 的 fair.c 23 hunk 中只有
               # 1 個 FAILED（Hunk #19）：next 把第 2 個 requeue_delayed_entity
