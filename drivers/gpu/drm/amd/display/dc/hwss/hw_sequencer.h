@@ -1442,8 +1442,8 @@ struct link_set_dpms_off_params {
 	struct pipe_ctx *pipe_ctx;
 };
 
-struct disable_audio_stream_params {
-	struct pipe_ctx *pipe_ctx;
+struct audio_az_disable_params {
+	struct audio *audio;
 };
 
 struct clk_mgr_set_max_memclk_params {
@@ -1497,11 +1497,6 @@ struct hubbub_program_compbuf_segments_params {
 	struct hubbub *hubbub;
 	unsigned int compbuf_size;
 	bool safe_to_lower;
-};
-
-struct prepare_bandwidth_params {
-	struct dc *dc;
-	struct dc_state *context;
 };
 
 struct link_set_dpms_on_params {
@@ -1674,8 +1669,7 @@ union block_sequence_params {
 	struct link_reduce_mst_payload_params link_reduce_mst_payload_params;
 	struct dp_set_test_pattern_params dp_set_test_pattern_params;
 	struct link_set_dpms_off_params link_set_dpms_off_params;
-	struct disable_audio_stream_params disable_audio_stream_params;
-	struct prepare_bandwidth_params prepare_bandwidth_params;
+	struct audio_az_disable_params audio_az_disable_params;
 	struct link_set_dpms_on_params link_set_dpms_on_params;
 	struct clk_mgr_set_max_memclk_params clk_mgr_set_max_memclk_params;
 	struct clk_mgr_update_clocks_params clk_mgr_update_clocks_params;
@@ -1920,8 +1914,7 @@ enum block_sequence_func {
 	DP_TRACE_SOURCE_SEQUENCE,
 	DP_SET_TEST_PATTERN,
 	LINK_SET_DPMS_OFF,
-	DISABLE_AUDIO_STREAM,
-	PREPARE_BANDWIDTH,
+	AUDIO_AZ_DISABLE,
 	LINK_SET_DPMS_ON,
 	CLK_MGR_SET_MAX_MEMCLK,
 	CLK_MGR_UPDATE_CLOCKS,
@@ -2604,7 +2597,7 @@ void hwss_dp_set_test_pattern(union block_sequence_params *params);
 
 void hwss_link_set_dpms_off(union block_sequence_params *params);
 
-void hwss_prepare_bandwidth(struct dc *dc, union block_sequence_params *params);
+void hwss_audio_az_disable(union block_sequence_params *params);
 
 void hwss_link_set_dpms_on(union block_sequence_params *params);
 
@@ -2830,8 +2823,6 @@ void hwss_update_cursor_offload_pipe(struct dc *dc, union block_sequence_params 
 void hwss_abort_cursor_offload_update(struct dc *dc, union block_sequence_params *params);
 
 void hwss_setup_periodic_interrupt(struct dc *dc, struct pipe_ctx *pipe_ctx);
-
-void hwss_disable_audio_stream(struct dc *dc, union block_sequence_params *params);
 
 void hwss_hubp_wait_for_dcc_meta_prop(struct dc *dc, struct pipe_ctx *top_pipe_to_program);
 
@@ -3487,12 +3478,8 @@ void hwss_add_dp_set_test_pattern(struct block_sequence_state *seq_state,
 void hwss_add_link_set_dpms_off(struct block_sequence_state *seq_state,
 		struct pipe_ctx *pipe_ctx);
 
-void hwss_add_disable_audio_stream(struct block_sequence_state *seq_state,
-		struct pipe_ctx *pipe_ctx);
-
-void hwss_add_prepare_bandwidth(struct block_sequence_state *seq_state,
-		struct dc *dc,
-		struct dc_state *context);
+bool hwss_add_audio_az_disable(struct block_sequence_state *seq_state,
+		struct audio *audio);
 
 void hwss_add_link_set_dpms_on(struct block_sequence_state *seq_state,
 		struct dc_state *state,

@@ -812,9 +812,9 @@ static void fbcon_release(struct fb_info *info)
 		if (par->rotated.buf)
 			font_data_put(par->rotated.buf);
 #ifdef CONFIG_FONT_CJK
-		/* cjktty-next: buf_utf is plain kvalloc'd memory (not a
-		 * font_data_t refcount object), free it the CJK way. */
-		kvfree(par->rotated.buf_utf);
+		/* buf_utf is a refcounted font_data_t; release it by refcount. */
+		if (par->rotated.buf_utf)
+			font_data_put(par->rotated.buf_utf);
 #endif
 #endif
 		kfree(info->fbcon_par);
@@ -2543,7 +2543,8 @@ static int fbcon_do_set_font(struct vc_data *vc, int w, int h, int charcount,
 		if (saved_rotated.buf)
 			font_data_put(saved_rotated.buf);
 #ifdef CONFIG_FONT_CJK
-		kvfree(saved_rotated.buf_utf);
+		if (saved_rotated.buf_utf)
+			font_data_put(saved_rotated.buf_utf);
 #endif
 	}
 #endif
@@ -2562,7 +2563,8 @@ err_out:
 		if (par->rotated.buf)
 			font_data_put(par->rotated.buf);
 #ifdef CONFIG_FONT_CJK
-		kvfree(par->rotated.buf_utf);
+		if (par->rotated.buf_utf)
+			font_data_put(par->rotated.buf_utf);
 #endif
 		par->rotated = saved_rotated;
 	}

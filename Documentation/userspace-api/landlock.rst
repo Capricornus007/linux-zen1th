@@ -3,9 +3,11 @@
 .. Copyright © 2019-2020 ANSSI
 .. Copyright © 2021-2022 Microsoft Corporation
 
-=====================================
-Landlock: unprivileged access control
-=====================================
+.. _landlock-unprivileged-access-control:
+
+==========================
+Landlock: Sandboxing guide
+==========================
 
 :Author: Mickaël Salaün
 :Date: December 2026
@@ -25,6 +27,19 @@ Developers can also easily check for Landlock support with a
 :ref:`related system call <landlock_abi_versions>`.
 If Landlock is not currently supported, we need to
 :ref:`configure the kernel appropriately <kernel_support>`.
+
+Landlock libraries
+==================
+
+When using Landlock from Rust or Go, we strongly recommend the `Landlock
+crate <https://crates.io/crates/landlock>`_ or the `Go Landlock package
+<https://pkg.go.dev/github.com/landlock-lsm/go-landlock/landlock>`_ rather
+than calling the system calls directly.  The Landlock team maintains these
+libraries and tests them across kernel versions.  They simplify sandbox setup
+and help it work across kernels that support different Landlock features.
+
+See the library documentation for examples.  For guidance on handling
+differences between kernel versions, see `Backward and forward compatibility`_.
 
 Landlock rules
 ==============
@@ -101,13 +116,8 @@ to be explicit about the denied-by-default access rights.
             LANDLOCK_PERMISSION_CAPABILITY_USE,
     };
 
-Because we may not know which kernel version an application will be executed
-on, it is safer to follow a best-effort security approach.  Indeed, we
-should try to protect users as much as possible whatever the kernel they are
-using.
-
 To be compatible with older Linux versions, we detect the available Landlock ABI
-version, and only use the available subset of access rights:
+version and filter out unsupported ruleset features:
 
 .. code-block:: c
 
@@ -387,10 +397,18 @@ The current thread is now ready to sandbox itself with the ruleset.
 
 If the ``landlock_restrict_self`` system call succeeds, the current thread is
 now restricted and this policy will be enforced on all its subsequently created
-children as well.  Once a thread is landlocked, there is no way to remove its
-security policy; only adding more restrictions is allowed.  These threads are
-now in a new Landlock domain, which is a merger of their parent one (if any)
-with the new ruleset.
+children as well.  Enforcing another ruleset can only add restrictions to the
+calling thread's own policy.  These threads are now in a new Landlock domain,
+which is a merger of their parent one (if any) with the new ruleset.
+
+.. warning::
+
+   Without ``LANDLOCK_RESTRICT_SELF_TSYNC``, enforcing a ruleset leaves
+   existing sibling threads' Landlock policies unchanged.  To sandbox the
+   whole process, use thread synchronization when available (see
+   sys_landlock_restrict_self()), or enforce the ruleset before creating other
+   threads.  Successful thread synchronization replaces sibling policies with
+   the caller's resulting policy rather than adding a layer to theirs.
 
 Full working code can be found in `samples/landlock/sandboxer.c`_.
 
@@ -688,26 +706,27 @@ of the involved processes do not have an enforced Landlock ruleset.
 Sharing io_uring rings
 ----------------------
 
-Sharing submission access to an :manpage:`io_uring(7)` ring can let
-another thread submit new requests that would be denied under its own
-Landlock policy.  This does not change that thread's Landlock domain.
-Share submission access only if you intend to delegate that authority.
+A thread that can submit work to an :manpage:`io_uring(7)` ring may be able to
+use credentials already saved on that ring.  This can let it perform new
+operations that its own Landlock domain would deny, without changing that
+domain.  Do not share a ring with threads (or processes) that should not be
+able to use those credentials.
 
 ``IORING_REGISTER_PERSONALITY`` saves the registering thread's
 credentials as a personality on the ring.  Threads submitting to the
 ring can select a registered personality in the submission queue entry.
+
 With ``IORING_SETUP_SQPOLL``, the polling thread uses the credentials
 saved at ring creation when submitting requests, even if no personality
 is selected.
 
-If saved credentials should reflect a Landlock policy, enforce it on
-the thread creating the SQPOLL ring or registering the personality
-before it does so.  Later restrictions do not update the saved
-credentials.
+Enforce the intended policy before creating an SQPOLL ring or registering a
+personality, so it applies to the thread whose credentials are saved.  Later
+restrictions do not update the saved credentials.
 
-For example, a sandboxed thread can register a personality to let
-another thread open a file on its behalf.  For that delegated open,
-any applicable Landlock checks use the domain saved at registration.
+For deliberate delegation, a sandboxed thread can let another thread open a
+file on its behalf using a registered personality.  Applicable Landlock
+checks on that open use the domain saved at registration.
 
 Compatibility
 =============
@@ -722,12 +741,15 @@ handled access rights explicit enables the kernel and user space to have a clear
 contract with each other.  This is required to make sure sandboxing will not
 get stricter with a system update, which could break applications.
 
+Because we may not know which kernel version an application will be executed
+on, it is safer to follow a best-effort security approach.  Indeed, we
+should try to protect users as much as possible whatever the kernel they are
+using.  Use strict enforcement only when specific restrictions must be in place
+before proceeding.
+
 Developers can subscribe to the `Landlock mailing list
 <https://subspace.kernel.org/lists.linux.dev.html>`_ to knowingly update and
-test their applications with the latest available features.  In the interest of
-users, and because they may use different kernel versions, it is strongly
-encouraged to follow a best-effort security approach by checking the Landlock
-ABI version at runtime and only enforcing the supported features.
+test their applications with the latest available features.
 
 .. _landlock_abi_versions:
 

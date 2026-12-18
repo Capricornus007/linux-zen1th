@@ -2278,6 +2278,7 @@ lookup_again:
 		if (IS_ERR(lseg))
 			goto out_put_layout_hdr;
 		pnfs_put_layout_hdr(lo);
+		lo = NULL;
 		goto lookup_again;
 	}
 
@@ -2295,6 +2296,7 @@ lookup_again:
 						 lseg,
 						 PNFS_UPDATE_LAYOUT_RETRY);
 			pnfs_put_layout_hdr(lo);
+			lo = NULL;
 			goto lookup_again;
 		}
 		trace_pnfs_update_layout(ino, pos, count, iomode, lo, lseg,
@@ -2331,6 +2333,7 @@ lookup_again:
 				goto out_put_layout_hdr;
 			pnfs_put_layout_hdr(lo);
 			dprintk("%s retrying\n", __func__);
+			lo = NULL;
 			goto lookup_again;
 		}
 
@@ -2348,6 +2351,7 @@ lookup_again:
 			clear_and_wake_up_bit(NFS_LAYOUT_FIRST_LAYOUTGET,
 				&lo->plh_flags);
 			pnfs_put_layout_hdr(lo);
+			lo = NULL;
 			goto lookup_again;
 		}
 		spin_lock(&ino->i_lock);
@@ -2440,6 +2444,7 @@ lookup_again:
 			trace_pnfs_update_layout(ino, pos, count,
 				iomode, lo, lseg, PNFS_UPDATE_LAYOUT_RETRY);
 			pnfs_put_layout_hdr(lo);
+			lo = NULL;
 			goto lookup_again;
 		}
 	} else {

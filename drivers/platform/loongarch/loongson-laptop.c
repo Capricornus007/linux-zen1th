@@ -56,7 +56,6 @@ static acpi_handle hotkey_handle;
 static struct key_entry hotkey_keycode_map[GENERIC_HOTKEY_MAP_MAX];
 
 static bool bl_powered;
-static struct backlight_device *backlight_dev;
 static int loongson_laptop_backlight_update(struct backlight_device *bd);
 
 /* 2. ACPI Helpers and device model */
@@ -195,12 +194,13 @@ static int loongson_hotkey_resume(struct device *dev)
 {
 	int status = 0;
 	struct key_entry ke;
+	struct backlight_device *bd;
 
-	if (backlight_dev) {
-		loongson_laptop_backlight_update(backlight_dev) ?
-			pr_warn("Loongson_backlight: resume brightness failed") :
-			pr_info("Loongson_backlight: resume brightness %d\n",
-				 backlight_dev->props.brightness);
+	bd = backlight_device_get_by_type(BACKLIGHT_PLATFORM);
+	if (bd) {
+		loongson_laptop_backlight_update(bd) ?
+		pr_warn("Loongson_backlight: resume brightness failed") :
+		pr_info("Loongson_backlight: resume brightness %d\n", bd->props.brightness);
 	}
 
 	/*
@@ -408,7 +408,6 @@ static const struct backlight_ops backlight_laptop_ops = {
 static int laptop_backlight_register(void)
 {
 	int status = 0, ret;
-	struct backlight_device *bd;
 	struct backlight_properties props;
 
 	memset(&props, 0, sizeof(props));
@@ -427,12 +426,9 @@ static int laptop_backlight_register(void)
 	props.power = BACKLIGHT_POWER_ON;
 	props.type = BACKLIGHT_PLATFORM;
 
-	bd = backlight_device_register("loongson_laptop", NULL, NULL,
-				       &backlight_laptop_ops, &props);
-	if (IS_ERR(bd))
-		return PTR_ERR(bd);
+	backlight_device_register("loongson_laptop",
+				NULL, NULL, &backlight_laptop_ops, &props);
 
-	backlight_dev = bd;
 
 	return 0;
 }
@@ -625,11 +621,6 @@ static void __exit generic_acpi_laptop_exit(void)
 			for (i = 0; i < ARRAY_SIZE(generic_sub_drivers); i++)
 				generic_subdriver_exit(&generic_sub_drivers[i]);
 		}
-	}
-
-	if (backlight_dev) {
-		backlight_device_unregister(backlight_dev);
-		backlight_dev = NULL;
 	}
 }
 

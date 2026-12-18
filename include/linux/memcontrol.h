@@ -573,8 +573,7 @@ static inline bool mem_cgroup_disabled(void)
 
 static inline bool memcg_is_dying(struct mem_cgroup *memcg)
 {
-	/* lockless, callers must be able to cope with seeing CSS_DYING late */
-	return memcg ? data_race(css_is_dying(&memcg->css)) : false;
+	return memcg ? css_is_dying(&memcg->css) : false;
 }
 
 static inline void mem_cgroup_protection(const struct mem_cgroup *root,

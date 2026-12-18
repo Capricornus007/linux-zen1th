@@ -201,6 +201,26 @@ static int choose_best_symbol_by_attrs(const struct symbol *syma,
 	return -1;
 }
 
+/*
+ * Attribute equivalence class for choose_best_symbol_by_attrs() in [0, 15],
+ * or -1 if (s64)(sym->end - sym->start) < 0 (where negative length does not
+ * partition cleanly against zero/positive lengths). Two symbols with
+ * non-negative lengths tie in choose_best_symbol_by_attrs() iff their ranks
+ * are equal.
+ */
+int symbol__attr_rank(const struct symbol *sym)
+{
+	s64 len = sym->end - sym->start;
+
+	if (len < 0)
+		return -1;
+
+	return ((len > 0) << 3) |
+	       ((symbol__type(sym) != STT_NOTYPE) << 2) |
+	       ((symbol__binding(sym) != STB_WEAK) << 1) |
+	       (symbol__binding(sym) == STB_GLOBAL);
+}
+
 bool symbol__choice_needs_names(const struct symbol *syma, const struct symbol *symb)
 {
 	return choose_best_symbol_by_attrs(syma, symb) < 0;
@@ -1176,7 +1196,7 @@ struct symbol *dso__next_symbol_by_name(struct dso *dso, size_t *idx)
 	if (!dso)
 		return NULL;
 
-	symbols = dso__symbols(dso);
+	symbols = dso__named_symbols(dso);
 	if (!symbols__sort_by_name_read_lock(symbols) &&
 	    *idx + 1 < symbols->cnt) {
 		++*idx;

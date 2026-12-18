@@ -995,9 +995,9 @@ static struct pipe_ctx *dcn60_get_otg_master_pipe(
  * @context: committed dc state to resolve streams from
  * @probe:   probe to resolve the OTG master for
  *
- * All probe types gate their measurement window to frame edges of the OTG
- * master of the probe's stream, or of stream 0 when the probe has no stream.
- * Returns NULL when that stream is not active.
+ * A one-shot probe gates its measurement window to frame edges of the OTG
+ * master of the probe's stream. A continuous probe has no stream and uses
+ * stream 0. Returns NULL when that stream is not active.
  */
 static struct timing_generator *dcn60_get_ref_tg_for_hubbub_probe(
 		struct dc_state *context,
@@ -1020,10 +1020,29 @@ static struct timing_generator *dcn60_get_ref_tg_for_hubbub_probe(
 }
 
 /**
- * dcn60_build_urgent_window_sequence - Build the BLS sequence for one urgent window.
+ * dcn60_add_probe_pstate_allow() - Force P-state off for a probe that disallows it, or release the force.
+ * @dc:        DC structure
+ * @probe:     Probe whose scope selects whether P-state is disallowed
+ * @seq_state: Sequence to append the step to
+ * @allow:     False forces P-state off, true releases the force
+ *
+ * The force is added before the waits for the measurement window, so it has taken effect when the counter starts.
+ */
+static void dcn60_add_probe_pstate_allow(
+		struct dc *dc,
+		const struct dc_probe_state *probe,
+		struct block_sequence_state *seq_state,
+		bool allow)
+{
+	if (probe->scope.disallow_pstate)
+		hwss_add_hubbub_force_pstate_change_control(seq_state, dc->res_pool->hubbub, !allow, false);
+}
+
+/**
+ * dcn60_build_hubbub_window_sequence() - Build the BLS sequence for one probe window.
  * @dc:        DC structure
  * @context:   Committed dc state to resolve streams from
- * @probe:     Urgent probe state scoped to a window of a stream
+ * @probe:     Probe state scoped to a window of a stream
  * @status:    Result sink for the sequence
  * @seq_state: Sequence to append steps to
  *
@@ -1038,7 +1057,7 @@ static struct timing_generator *dcn60_get_ref_tg_for_hubbub_probe(
  * sampled once after the counter has been read, so the sample does not disturb the
  * window. No steps are added when prerequisites are not met.
  */
-static void dcn60_build_urgent_window_sequence(
+static void dcn60_build_hubbub_window_sequence(
 		struct dc *dc,
 		struct dc_state *context,
 		const struct dc_probe_state *probe,
@@ -1062,6 +1081,24 @@ static void dcn60_build_urgent_window_sequence(
 
 	if (!start_line)
 		start_line = otg_pipe->stream->timing.v_total - otg_pipe->stream->timing.v_front_porch;
+
+	if (probe->type == DC_PROBE_AVG_MEM_BW) {
+		if (!hubbub->funcs->perfmon.start_measuring_in_order_bandwidth
+				|| !hubbub->funcs->perfmon.get_in_order_bandwidth_mbps)
+			return;
+
+		status->valid = true;
+		hwss_add_hubbub_perfmon_reset(seq_state, hubbub);
+		dcn60_add_probe_pstate_allow(dc, probe, seq_state, false);
+		hwss_add_tg_wait_for_position(seq_state, ref_tg, start_line, 0, NULL);
+		hwss_add_hubbub_perfmon_start_in_order_bw(seq_state, hubbub);
+		hwss_add_tg_wait_for_position(seq_state, ref_tg, end_line, start_line,
+				&status->valid);
+		hwss_add_hubbub_perfmon_get_in_order_bw(seq_state, hubbub,
+				refclk_mhz, 0, &status->u.bandwidth_mbps, NULL);
+		dcn60_add_probe_pstate_allow(dc, probe, seq_state, true);
+		return;
+	}
 
 	if (probe->type == DC_PROBE_URGENT_REQUEST_COUNT) {
 		if (!hubbub->funcs->perfmon.start_measuring_urgent_request_count ||
@@ -1136,7 +1173,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 	}
 
 	if (dc_probe_scope_is_windowed(&probe->scope)) {
-		dcn60_build_urgent_window_sequence(dc, context, probe, status, &seq_state);
+		dcn60_build_hubbub_window_sequence(dc, context, probe, status, &seq_state);
 		return;
 	}
 
@@ -1213,12 +1250,14 @@ static void dcn60_build_hubbub_perfmon_sequence(
 			}
 		}
 
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, false);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VACTIVE);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_start_out_of_order_bw(&seq_state, hubbub);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VACTIVE);
 		hwss_add_hubbub_perfmon_get_out_of_order_bw(&seq_state, hubbub,
 				refclk_mhz, &status->u.bandwidth_mbps, NULL);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, true);
 		return;
 
 	case DC_PROBE_AVG_MEM_BW:
@@ -1229,6 +1268,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 			return;
 
 		hwss_add_hubbub_perfmon_reset(&seq_state, hubbub);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, false);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VACTIVE);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_start_in_order_bw(&seq_state, hubbub);
@@ -1236,6 +1276,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_get_in_order_bw(&seq_state, hubbub,
 				refclk_mhz, 0, &status->u.bandwidth_mbps, NULL);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, true);
 		return;
 
 	case DC_PROBE_MEM_LATENCY:
@@ -1244,6 +1285,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 			return;
 
 		hwss_add_hubbub_perfmon_reset(&seq_state, hubbub);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, false);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VACTIVE);
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_start_memory_latencies(&seq_state, hubbub);
@@ -1251,6 +1293,7 @@ static void dcn60_build_hubbub_perfmon_sequence(
 		hwss_add_tg_wait_for_state(&seq_state, ref_tg, CRTC_STATE_VBLANK);
 		hwss_add_hubbub_perfmon_get_memory_latencies(&seq_state, hubbub,
 				refclk_mhz, &status->u.latency);
+		dcn60_add_probe_pstate_allow(dc, probe, &seq_state, true);
 		return;
 
 	case DC_PROBE_URGENT_ASSERTION_COUNT:
@@ -1381,7 +1424,7 @@ static void dcn60_update_probe_status(
 
 	/* A window is valid only if its sequence was built and the end line was not missed. */
 	if (probe->target_state == DC_PROBE_MEASURED && dc_probe_scope_is_windowed(&probe->scope))
-		status->valid = result.valid;
+		status->valid = status->valid && result.valid;
 }
 
 /**
@@ -1525,7 +1568,8 @@ bool dcn60_apply_idle_power_optimizations(struct dc *dc, bool enable)
 {
 	struct clk_mgr *clk_mgr = dc->clk_mgr;
 
-	dcn60_notify_dmub_of_cab_status(dc, enable);
+	if (!ASICREV_IS_DCN6_VARIANT_LITE3(dc->ctx->asic_id.hw_internal_rev))
+		dcn60_notify_dmub_of_cab_status(dc, enable);
 
 	/* Notify clock manager and PMFW to disable PHY refclk or DF coupling. */
 	if (dc->clk_mgr && dc->clk_mgr->funcs->set_idle_power_optimizations) {

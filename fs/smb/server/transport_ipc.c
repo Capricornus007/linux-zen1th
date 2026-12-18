@@ -69,7 +69,8 @@ struct ipc_msg_table_entry {
 	unsigned int		msg_sz;
 };
 
-static struct delayed_work ipc_timer_work;
+static void ipc_timer_heartbeat(struct work_struct *work);
+static DECLARE_DELAYED_WORK(ipc_timer_work, ipc_timer_heartbeat);
 
 static int handle_startup_event(struct sk_buff *skb, struct genl_info *info);
 static int handle_unsupported_event(struct sk_buff *skb, struct genl_info *info);
@@ -1051,12 +1052,21 @@ void ksmbd_ipc_soft_reset(void)
 	cancel_delayed_work_sync(&ipc_timer_work);
 }
 
+bool ksmbd_ipc_daemon_connected(void)
+{
+	bool connected;
+
+	mutex_lock(&startup_lock);
+	connected = ksmbd_tools_pid != 0;
+	mutex_unlock(&startup_lock);
+	return connected;
+}
+
 int ksmbd_ipc_init(void)
 {
 	int ret = 0;
 
 	ksmbd_nl_init_fixup();
-	INIT_DELAYED_WORK(&ipc_timer_work, ipc_timer_heartbeat);
 
 	ret = genl_register_family(&ksmbd_genl_family);
 	if (ret) {

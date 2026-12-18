@@ -2240,11 +2240,8 @@ void hwss_execute_sequence(struct dc *dc,
 		case LINK_SET_DPMS_OFF:
 			hwss_link_set_dpms_off(params);
 			break;
-		case DISABLE_AUDIO_STREAM:
-			hwss_disable_audio_stream(dc, params);
-			break;
-		case PREPARE_BANDWIDTH:
-			hwss_prepare_bandwidth(dc, params);
+		case AUDIO_AZ_DISABLE:
+			hwss_audio_az_disable(params);
 			break;
 		case LINK_SET_DPMS_ON:
 			hwss_link_set_dpms_on(params);
@@ -4955,11 +4952,12 @@ void hwss_link_set_dpms_off(union block_sequence_params *params)
 		pipe_ctx->stream->link->dc->link_srv->set_dpms_off(pipe_ctx);
 }
 
-void hwss_disable_audio_stream(struct dc *dc, union block_sequence_params *params)
+void hwss_audio_az_disable(union block_sequence_params *params)
 {
-	if (dc->hwss.disable_audio_stream)
-		dc->hwss.disable_audio_stream(
-			params->disable_audio_stream_params.pipe_ctx);
+	struct audio *audio = params->audio_az_disable_params.audio;
+
+	if (audio && audio->funcs && audio->funcs->az_disable)
+		audio->funcs->az_disable(audio);
 }
 
 void hwss_set_input_transfer_func(struct dc *dc, struct pipe_ctx *pipe_ctx)
@@ -4977,13 +4975,6 @@ void hwss_dpp_set_input_transfer_func(union block_sequence_params *params)
 	struct set_input_transfer_func_params *itf_params = &params->set_input_transfer_func_params;
 
 	itf_params->hws->funcs.set_input_transfer_func(itf_params);
-}
-
-void hwss_prepare_bandwidth(struct dc *dc, union block_sequence_params *params)
-{
-	if (dc && dc->hwss.prepare_bandwidth)
-		dc->hwss.prepare_bandwidth(dc,
-			params->prepare_bandwidth_params.context);
 }
 
 void hwss_link_set_dpms_on(union block_sequence_params *params)
@@ -7135,15 +7126,23 @@ void hwss_add_link_set_dpms_off(struct block_sequence_state *seq_state,
 	}
 }
 
-void hwss_add_disable_audio_stream(struct block_sequence_state *seq_state,
-		struct pipe_ctx *pipe_ctx)
+bool hwss_add_audio_az_disable(struct block_sequence_state *seq_state,
+		struct audio *audio)
 {
-	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
-		seq_state->steps[*seq_state->num_steps].func = DISABLE_AUDIO_STREAM;
-		seq_state->steps[*seq_state->num_steps].params.disable_audio_stream_params.pipe_ctx = pipe_ctx;
-		(*seq_state->num_steps)++;
-	}
+	if (!seq_state || !seq_state->steps || !seq_state->num_steps ||
+	    !audio || !audio->funcs || !audio->funcs->az_disable)
+		return false;
+
+	if (*seq_state->num_steps >= MAX_HWSS_BLOCK_SEQUENCE_SIZE)
+		return false;
+
+	seq_state->steps[*seq_state->num_steps].func = AUDIO_AZ_DISABLE;
+	seq_state->steps[*seq_state->num_steps].params.audio_az_disable_params.audio = audio;
+	(*seq_state->num_steps)++;
+
+	return true;
 }
+
 void hwss_add_hubbub_program_compbuf_segments(struct block_sequence_state *seq_state,
 		struct hubbub *hubbub,
 		unsigned int compbuf_size,
@@ -7154,18 +7153,6 @@ void hwss_add_hubbub_program_compbuf_segments(struct block_sequence_state *seq_s
 		seq_state->steps[*seq_state->num_steps].params.hubbub_program_compbuf_segments_params.hubbub = hubbub;
 		seq_state->steps[*seq_state->num_steps].params.hubbub_program_compbuf_segments_params.compbuf_size = compbuf_size;
 		seq_state->steps[*seq_state->num_steps].params.hubbub_program_compbuf_segments_params.safe_to_lower = safe_to_lower;
-		(*seq_state->num_steps)++;
-	}
-}
-
-void hwss_add_prepare_bandwidth(struct block_sequence_state *seq_state,
-		struct dc *dc,
-		struct dc_state *context)
-{
-	if (*seq_state->num_steps < MAX_HWSS_BLOCK_SEQUENCE_SIZE) {
-		seq_state->steps[*seq_state->num_steps].func = PREPARE_BANDWIDTH;
-		seq_state->steps[*seq_state->num_steps].params.prepare_bandwidth_params.dc = dc;
-		seq_state->steps[*seq_state->num_steps].params.prepare_bandwidth_params.context = context;
 		(*seq_state->num_steps)++;
 	}
 }

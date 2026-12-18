@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Hugepage Vmemmap Optimization (HVO) for HugeTLB
+ * HugeTLB Vmemmap Optimization (HVO)
  *
  * Copyright (c) 2020, ByteDance. All rights reserved.
  *

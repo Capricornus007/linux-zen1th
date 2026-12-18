@@ -1032,8 +1032,7 @@ void mlock_folio(struct folio *folio);
 static inline void mlock_vma_folio(struct folio *folio,
 				struct vm_area_struct *vma)
 {
-	/* As with mlock_pte_range(), ZONE_DEVICE folios are never mlocked. */
-	if (vma_test(vma, VMA_LOCKED_BIT) && !folio_is_zone_device(folio))
+	if (vma_test(vma, VMA_LOCKED_BIT))
 		mlock_folio(folio);
 }
 

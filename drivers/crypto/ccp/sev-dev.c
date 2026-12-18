@@ -88,6 +88,8 @@ MODULE_FIRMWARE("amd/amd_sev_fam17h_model0xh.sbin"); /* 1st gen EPYC */
 MODULE_FIRMWARE("amd/amd_sev_fam17h_model3xh.sbin"); /* 2nd gen EPYC */
 MODULE_FIRMWARE("amd/amd_sev_fam19h_model0xh.sbin"); /* 3rd gen EPYC */
 MODULE_FIRMWARE("amd/amd_sev_fam19h_model1xh.sbin"); /* 4th gen EPYC */
+MODULE_FIRMWARE("amd/amd_sev_fam1ah_model0xh.sbin"); /* 5th gen EPYC */
+MODULE_FIRMWARE("amd/amd_sev_fam1ah_model1xh.sbin"); /* 5th gen EPYC dense */
 
 static bool psp_dead;
 static int psp_timeout;
@@ -304,14 +306,22 @@ static int sev_read_init_ex_file(void)
 	}
 
 	nread = kernel_read(fp, sev_init_ex_buffer, NV_LENGTH, NULL);
+	filp_close(fp, NULL);
+
 	if (nread != NV_LENGTH) {
 		dev_info(sev->dev,
 			"SEV: could not read %u bytes to non volatile memory area, ret %ld\n",
 			NV_LENGTH, nread);
+		/*
+		 * A full file wasn't read, resulting in a buffer containing
+		 * invalid state, so let INIT_EX start with a zeroed buffer,
+		 * similar to when the file doesn't exist.
+		 */
+		memset(sev_init_ex_buffer, 0, NV_LENGTH);
+		return 0;
 	}
 
 	dev_dbg(sev->dev, "SEV: read %ld bytes from NV file\n", nread);
-	filp_close(fp, NULL);
 
 	return 0;
 }
@@ -2022,6 +2032,7 @@ static int sev_ioctl_do_pek_csr(struct sev_issue_cmd *argp, bool writable)
 	struct sev_data_pek_csr data;
 	void __user *input_address;
 	void *blob = NULL;
+	u32 orig_len = 0;
 	int ret;
 
 	if (!writable)
@@ -2045,6 +2056,7 @@ static int sev_ioctl_do_pek_csr(struct sev_issue_cmd *argp, bool writable)
 	if (!blob)
 		return -ENOMEM;
 
+	orig_len = input.length;
 	data.address = __psp_pa(blob);
 	data.len = input.length;
 
@@ -2082,7 +2094,9 @@ cmd:
 		goto e_free_blob;
 
 	if (blob) {
-		if (copy_to_user(input_address, blob, input.length))
+		if (input.length > orig_len)
+			ret = -EIO;
+		else if (copy_to_user(input_address, blob, input.length))
 			ret = -EFAULT;
 	}
 
@@ -2752,6 +2766,7 @@ static int sev_ioctl_do_get_id2(struct sev_issue_cmd *argp)
 	struct sev_data_get_id data;
 	void __user *input_address;
 	void *id_blob = NULL;
+	u32 orig_len = 0;
 	int ret;
 
 	/* SEV GET_ID is available from SEV API v0.16 and up */
@@ -2775,6 +2790,7 @@ static int sev_ioctl_do_get_id2(struct sev_issue_cmd *argp)
 		if (!id_blob)
 			return -ENOMEM;
 
+		orig_len = input.length;
 		data.address = __psp_pa(id_blob);
 		data.len = input.length;
 	} else {
@@ -2801,6 +2817,10 @@ static int sev_ioctl_do_get_id2(struct sev_issue_cmd *argp)
 		goto e_free;
 
 	if (id_blob) {
+		if (data.len > orig_len) {
+			ret = -EIO;
+			goto e_free;
+		}
 		if (copy_to_user(input_address, id_blob, data.len)) {
 			ret = -EFAULT;
 			goto e_free;
@@ -2846,7 +2866,10 @@ static int sev_ioctl_do_get_id(struct sev_issue_cmd *argp)
 	ret = __sev_do_cmd_locked(SEV_CMD_GET_ID, data, &argp->error);
 	mutex_unlock(&sev_cmd_mutex);
 	if (!ret) {
-		if (copy_to_user((void __user *)argp->data, id_blob, data->len))
+		if (data->len > user_size)
+			ret = -EIO;
+		else if (copy_to_user((void __user *)argp->data, id_blob,
+				      data->len))
 			ret = -EFAULT;
 	}
 
@@ -2863,6 +2886,7 @@ static int sev_ioctl_do_pdh_export(struct sev_issue_cmd *argp, bool writable)
 	struct sev_data_pdh_cert_export data;
 	void __user *input_cert_chain_address;
 	void __user *input_pdh_cert_address;
+	u32 orig_pdh_len = 0, orig_cert_len = 0;
 	bool shutdown_required = false;
 	int ret;
 
@@ -2893,6 +2917,7 @@ static int sev_ioctl_do_pdh_export(struct sev_issue_cmd *argp, bool writable)
 	if (!pdh_blob)
 		return -ENOMEM;
 
+	orig_pdh_len = input.pdh_cert_len;
 	data.pdh_cert_address = __psp_pa(pdh_blob);
 	data.pdh_cert_len = input.pdh_cert_len;
 
@@ -2902,6 +2927,7 @@ static int sev_ioctl_do_pdh_export(struct sev_issue_cmd *argp, bool writable)
 		goto e_free_pdh;
 	}
 
+	orig_cert_len = input.cert_chain_len;
 	data.cert_chain_address = __psp_pa(cert_blob);
 	data.cert_chain_len = input.cert_chain_len;
 
@@ -2946,6 +2972,10 @@ cmd:
 		goto e_free_cert;
 
 	if (pdh_blob) {
+		if (input.pdh_cert_len > orig_pdh_len) {
+			ret = -EIO;
+			goto e_free_cert;
+		}
 		if (copy_to_user(input_pdh_cert_address,
 				 pdh_blob, input.pdh_cert_len)) {
 			ret = -EFAULT;
@@ -2954,8 +2984,10 @@ cmd:
 	}
 
 	if (cert_blob) {
-		if (copy_to_user(input_cert_chain_address,
-				 cert_blob, input.cert_chain_len))
+		if (input.cert_chain_len > orig_cert_len)
+			ret = -EIO;
+		else if (copy_to_user(input_cert_chain_address,
+				      cert_blob, input.cert_chain_len))
 			ret = -EFAULT;
 	}
 

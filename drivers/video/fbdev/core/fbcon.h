@@ -88,7 +88,7 @@ struct fbcon_rotated {
 	 */
 	size_t bufsize;              /* size of rotated.buf (CJK shadow) */
 	font_data_t *fontdata_utf;   /* CJK font source */
-	u8 *buf_utf;                 /* rotated CJK glyphs */
+	font_data_t *buf_utf;        /* rotated CJK glyphs */
 	size_t bufsize_utf;
 #endif
 };
