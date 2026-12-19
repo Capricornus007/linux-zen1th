@@ -174,9 +174,6 @@
 			label = "wan";
 		};
 
-		port@5 {
-			label = "cpu";
-		};
 
 		port@7 {
 			status = "disabled";
@@ -186,8 +183,4 @@
 			status = "disabled";
 		};
 	};
-};
-
-&gmac0 {
-	status = "okay";
 };

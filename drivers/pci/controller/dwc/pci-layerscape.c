@@ -132,12 +132,10 @@ static int ls_pcie_send_turnoff_msg(struct dw_pcie_rp *pp)
 				 val, !(val & PF_MCR_PTOMR),
 				 PCIE_PME_TO_L2_TIMEOUT_US/10,
 				 PCIE_PME_TO_L2_TIMEOUT_US);
-	if (ret) {
+	if (ret)
 		dev_err(pcie->pci->dev, "PME_Turn_off timeout\n");
-		return ret;
-	}
 
-	return 0;
+	return ret;
 }
 
 static int ls_pcie_exit_from_l2(struct dw_pcie_rp *pp)

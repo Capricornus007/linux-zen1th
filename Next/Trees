@@ -290,7 +290,6 @@ crypto		ssh://git@gitolite.kernel.org/pub/scm/linux/kernel/git/herbert/cryptodev
 libcrypto	ssh://git@gitolite.kernel.org/pub/scm/linux/kernel/git/ebiggers/linux.git#libcrypto-next
 drm-tip		https://gitlab.freedesktop.org/drm/tip.git#drm-for-linux-next
 drm-exynos	ssh://git@gitolite.kernel.org/pub/scm/linux/kernel/git/daeinki/drm-exynos.git#for-linux-next
-drm-misc	https://gitlab.freedesktop.org/drm/misc/kernel.git#for-linux-next
 amdgpu		https://gitlab.freedesktop.org/agd5f/linux.git#drm-next
 drm-intel	https://gitlab.freedesktop.org/drm/i915/kernel.git#for-linux-next
 drm-msm		https://gitlab.freedesktop.org/drm/msm.git#msm-next

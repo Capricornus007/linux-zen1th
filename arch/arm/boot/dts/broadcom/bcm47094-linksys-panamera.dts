@@ -184,7 +184,6 @@
 						reg = <8>;
 						ethernet = <&sw0_p0>;
 						phy-mode = "rgmii";
-						label = "cpu";
 
 						fixed-link {
 							speed = <1000>;
@@ -240,9 +239,6 @@
 		};
 
 		port@5 {
-			label = "cpu";
-			status = "disabled";
-
 			fixed-link {
 				speed = <1000>;
 				full-duplex;
@@ -250,17 +246,12 @@
 		};
 
 		port@7 {
-			label = "cpu";
 			status = "disabled";
 
 			fixed-link {
 				speed = <1000>;
 				full-duplex;
 			};
-		};
-
-		port@8 {
-			label = "cpu";
 		};
 	};
 };
@@ -308,6 +299,7 @@
 	};
 };
 
-&gmac2 {
-	status = "okay";
+&gmac0 {
+	nvmem-cells = <&et2macaddr 1>;
+	nvmem-cell-names = "mac-address";
 };
