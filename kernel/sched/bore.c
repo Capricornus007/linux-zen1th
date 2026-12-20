@@ -29,6 +29,7 @@ static int __maybe_unused maxval_1_million = 1000000;
 #define MAX_BURST_PENALTY ((40U << 8) - 1)
 #define BURST_CACHE_SAMPLE_LIMIT 63
 #define BURST_CACHE_SCAN_LIMIT (BURST_CACHE_SAMPLE_LIMIT * 2)
+#define BURST_CACHE_THREAD_LIMIT 126
 
 static u32 bore_reciprocal_lut[BURST_CACHE_SAMPLE_LIMIT + 1];
 
@@ -187,16 +188,20 @@ static inline bool task_is_bore_eligible(struct task_struct *p)
 	list_for_each_entry_rcu(t, &(p)->children, sibling)
 #endif
 
-static inline u32 count_children_upto2(struct task_struct *p)
+static bool has_more_children(struct task_struct *p, u32 limit)
 {
-	struct task_struct *child;
-	u32 count = 0;
+	struct task_struct *thread = p, *child;
+	u32 count = 0, thread_count = 0;
 
-	list_for_each_entry_rcu(child, &p->children, sibling) {
-		if (++count >= 2)
-			break;
-	}
-	return count;
+	do {
+		for_each_child_task(thread, child) {
+			if (rcu_access_pointer(child->real_parent) != thread) break;
+			if (++count > limit) return true;
+		}
+		thread = next_thread(thread);
+	} while (thread != p && ++thread_count < BURST_CACHE_THREAD_LIMIT);
+
+	return false;
 }
 
 static inline bool burst_cache_expired(struct bore_bc *bc, u64 now) {
@@ -217,6 +222,33 @@ static void update_burst_cache(struct bore_bc *bc,
 	WRITE_ONCE(bc->value, new_bc.value);
 }
 
+static void update_subtree_cache(struct task_struct *p, bool use_leaves, u64 now) {
+	struct task_struct *leader = p->group_leader, *thread = p, *child;
+	u32 count = 0, total = 0, scan_count = 0, thread_count = 0;
+
+	do {
+		for_each_child_task(thread, child) {
+			if (rcu_access_pointer(child->real_parent) != thread) break;
+			if (count >= BURST_CACHE_SAMPLE_LIMIT) goto done;
+			if (scan_count++ >= BURST_CACHE_SCAN_LIMIT) goto done;
+
+			struct task_struct *sample = child;
+			if (use_leaves)
+				for (struct task_struct *next;
+						(next = list_first_or_null_rcu(&sample->children,
+							struct task_struct, sibling));
+						sample = next) {}
+
+			if (!task_is_bore_eligible(sample)) continue;
+			count++;
+			total += sample->bore.penalty;
+		}
+		thread = next_thread(thread);
+	} while (thread != p && ++thread_count < BURST_CACHE_THREAD_LIMIT);
+done:
+	update_burst_cache(&leader->bore.subtree, leader, count, total, now);
+}
+
 static u32 inherit_from_parent(struct task_struct *parent,
 									u64 clone_flags, u64 now) {
 	struct bore_bc bc_val;
@@ -224,23 +256,10 @@ static u32 inherit_from_parent(struct task_struct *parent,
 	if (clone_flags & CLONE_PARENT)
 		parent = rcu_dereference(parent->real_parent);
 
-	struct bore_bc *bc = &parent->bore.subtree;
+	struct bore_bc *bc = &parent->group_leader->bore.subtree;
 
-	if (burst_cache_expired(bc, now)) {
-		struct task_struct *child;
-		u32 count = 0, total = 0, scan_count = 0;
-		for_each_child_task(parent, child) {
-			if (rcu_access_pointer(child->real_parent) != parent) break;
-			if (count >= BURST_CACHE_SAMPLE_LIMIT) break;
-			if (scan_count++ >= BURST_CACHE_SCAN_LIMIT) break;
-
-			if (!task_is_bore_eligible(child)) continue;
-			count++;
-			total += child->bore.penalty;
-		}
-
-		update_burst_cache(bc, parent, count, total, now);
-	}
+	if (burst_cache_expired(bc, now))
+		update_subtree_cache(parent, false, now);
 
 	bc_val.value = READ_ONCE(bc->value);
 	return (u32)bc_val.penalty;
@@ -250,41 +269,23 @@ static u32 inherit_from_ancestor_hub(struct task_struct *parent,
 										u64 clone_flags, u64 now) {
 	struct bore_bc bc_val;
 	struct task_struct *ancestor = parent;
-	u32 sole_child_count = 0;
+	u32 known_children = 0;
 
 	if (clone_flags & CLONE_PARENT) {
 		ancestor = rcu_dereference(ancestor->real_parent);
-		sole_child_count = 1;
+		known_children = 1;
 	}
 
 	for (struct task_struct *next;
 			(next = rcu_dereference(ancestor->real_parent)) != ancestor &&
-			count_children_upto2(ancestor) <= sole_child_count;
-			ancestor = next, sole_child_count = 1) {}
+			burst_cache_expired(&ancestor->group_leader->bore.subtree, now) &&
+			!has_more_children(ancestor, known_children);
+			ancestor = next, known_children = 1) {}
 
-	struct bore_bc *bc = &ancestor->bore.subtree;
+	struct bore_bc *bc = &ancestor->group_leader->bore.subtree;
 
-	if (burst_cache_expired(bc, now)) {
-		struct task_struct *direct_child;
-		u32 count = 0, total = 0, scan_count = 0;
-		for_each_child_task(ancestor, direct_child) {
-			if (rcu_access_pointer(direct_child->real_parent) != ancestor) break;
-			if (count >= BURST_CACHE_SAMPLE_LIMIT) break;
-			if (scan_count++ >= BURST_CACHE_SCAN_LIMIT) break;
-
-			struct task_struct *descendant = direct_child;
-			for (struct task_struct *next_descendant;
-					(next_descendant = list_first_or_null_rcu(
-						&descendant->children, struct task_struct, sibling));
-					descendant = next_descendant) {}
-
-			if (!task_is_bore_eligible(descendant)) continue;
-			count++;
-			total += descendant->bore.penalty;
-		}
-
-		update_burst_cache(bc, ancestor, count, total, now);
-	}
+	if (burst_cache_expired(bc, now))
+		update_subtree_cache(ancestor, true, now);
 
 	bc_val.value = READ_ONCE(bc->value);
 	return (u32)bc_val.penalty;
