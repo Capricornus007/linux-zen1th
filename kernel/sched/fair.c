@@ -8597,7 +8597,9 @@ static bool dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 		if (rq->cfs.curr == &p->se)
 			update_curr_eevdf(&rq->cfs);
 		bore_note_sleep(p, rq_clock(rq));
-		restart_burst_bore(p);
+		if (p->in_iowait ||
+		    !(READ_ONCE(p->__state) & TASK_UNINTERRUPTIBLE))
+			restart_burst_bore(p);
 	}
 #endif /* CONFIG_SCHED_BORE */
 
