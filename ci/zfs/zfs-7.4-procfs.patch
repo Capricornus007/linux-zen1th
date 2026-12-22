@@ -1,0 +1,159 @@
+diff --git a/config/kernel-proc-operations.m4 b/config/kernel-proc-operations.m4
+--- a/config/kernel-proc-operations.m4
++++ b/config/kernel-proc-operations.m4
+@@ -8,22 +8,23 @@ AC_DEFUN([ZFS_AC_KERNEL_SRC_PROC_OPERATIONS], [
+ 	ZFS_LINUX_TEST_SRC([proc_ops_struct], [
+ 		#include <linux/proc_fs.h>
+ 
+-		static int test_open(struct inode *ip, struct file *fp) { return 0; }
+-		static ssize_t test_read(struct file *fp, char __user *ptr,
+-		    size_t size, loff_t *offp) { return 0; }
+-		static ssize_t test_write(struct file *fp, const char __user *ptr,
++		const struct proc_ops test_ops __attribute__ ((unused)) = { 0 };
++	], [
++		struct proc_dir_entry *entry __attribute__ ((unused)) =
++		    proc_create_data("test", 0444, NULL, &test_ops, NULL);
++	])
++
++	dnl # 7.4 API change: proc_read and proc_write of struct proc_ops
++	dnl # were replaced by proc_read_buf and proc_write_buf, selected
++	dnl # through proc_flags.
++	ZFS_LINUX_TEST_SRC([proc_ops_read_buf], [
++		#include <linux/proc_fs.h>
++
++		static ssize_t test_read_buf(struct file *fp, char *buf,
+ 		    size_t size, loff_t *offp) { return 0; }
+-		static loff_t test_lseek(struct file *fp, loff_t off, int flag)
+-		    { return 0; }
+-		static int test_release(struct inode *ip, struct file *fp)
+-		    { return 0; }
+ 
+ 		const struct proc_ops test_ops __attribute__ ((unused)) = {
+-			.proc_open      = test_open,
+-			.proc_read      = test_read,
+-			.proc_write	= test_write,
+-			.proc_lseek     = test_lseek,
+-			.proc_release   = test_release,
++			.proc_read_buf	= test_read_buf,
+ 		};
+ 	], [
+ 		struct proc_dir_entry *entry __attribute__ ((unused)) =
+@@ -39,4 +40,12 @@ AC_DEFUN([ZFS_AC_KERNEL_PROC_OPERATIONS], [
+ 	], [
+ 		AC_MSG_RESULT(no)
+ 	])
++
++	AC_MSG_CHECKING([whether proc_ops has proc_read_buf])
++	ZFS_LINUX_TEST_RESULT([proc_ops_read_buf], [
++		AC_MSG_RESULT(yes)
++		AC_DEFINE(HAVE_PROC_OPS_READ_BUF, 1, [proc_ops has proc_read_buf])
++	], [
++		AC_MSG_RESULT(no)
++	])
+ ])
+diff --git a/module/os/linux/spl/spl-kstat.c b/module/os/linux/spl/spl-kstat.c
+--- a/module/os/linux/spl/spl-kstat.c
++++ b/module/os/linux/spl/spl-kstat.c
+@@ -460,12 +460,13 @@ static int
+ proc_kstat_open(struct inode *inode, struct file *filp)
+ {
+ 	struct seq_file *f;
++#ifndef	HAVE_PROC_OPS_READ_BUF
+ 	int rc;
+ 
+ 	rc = seq_open(filp, &kstat_seq_ops);
+ 	if (rc)
+ 		return (rc);
+-
++#endif
+ 	f = filp->private_data;
+ 	f->private = SPL_PDE_DATA(inode);
+ 
+@@ -493,8 +494,21 @@ proc_kstat_write(struct file *filp, const char __user *buf, size_t len,
+ 	return (len);
+ }
+ 
++#ifdef	HAVE_PROC_OPS_READ_BUF
++static ssize_t
++proc_kstat_write_buf(struct file *filp, char *buf, size_t len, loff_t *ppos)
++{
++	return (proc_kstat_write(filp, NULL, len, ppos));
++}
++#endif
++
+ static const kstat_proc_op_t proc_kstat_operations = {
+-#ifdef HAVE_PROC_OPS_STRUCT
++#if defined(HAVE_PROC_OPS_STRUCT) && defined(HAVE_PROC_OPS_READ_BUF)
++	.proc_flags	= PROC_ENTRY_proc_seq_ops | PROC_ENTRY_proc_write_buf,
++	.proc_open	= proc_kstat_open,
++	.proc_write_buf	= proc_kstat_write_buf,
++	.proc_seq_ops	= &kstat_seq_ops,
++#elif defined(HAVE_PROC_OPS_STRUCT)
+ 	.proc_open	= proc_kstat_open,
+ 	.proc_write	= proc_kstat_write,
+ 	.proc_read	= seq_read,
+diff --git a/module/os/linux/spl/spl-proc.c b/module/os/linux/spl/spl-proc.c
+--- a/module/os/linux/spl/spl-proc.c
++++ b/module/os/linux/spl/spl-proc.c
+@@ -286,14 +286,19 @@ static const struct seq_operations slab_seq_ops = {
+ 	.stop  = slab_seq_stop,
+ };
+ 
++#ifndef	HAVE_PROC_OPS_READ_BUF
+ static int
+ proc_slab_open(struct inode *inode, struct file *filp)
+ {
+ 	return (seq_open(filp, &slab_seq_ops));
+ }
++#endif
+ 
+ static const kstat_proc_op_t proc_slab_operations = {
+-#ifdef HAVE_PROC_OPS_STRUCT
++#if defined(HAVE_PROC_OPS_STRUCT) && defined(HAVE_PROC_OPS_READ_BUF)
++	.proc_flags	= PROC_ENTRY_proc_seq_ops,
++	.proc_seq_ops	= &slab_seq_ops,
++#elif defined(HAVE_PROC_OPS_STRUCT)
+ 	.proc_open	= proc_slab_open,
+ 	.proc_read	= seq_read,
+ 	.proc_lseek	= seq_lseek,
+diff --git a/module/os/linux/spl/spl-procfs-list.c b/module/os/linux/spl/spl-procfs-list.c
+--- a/module/os/linux/spl/spl-procfs-list.c
++++ b/module/os/linux/spl/spl-procfs-list.c
+@@ -159,10 +159,12 @@ static const struct seq_operations procfs_list_seq_ops = {
+ static int
+ procfs_list_open(struct inode *inode, struct file *filp)
+ {
++#ifndef	HAVE_PROC_OPS_READ_BUF
+ 	int rc = seq_open_private(filp, &procfs_list_seq_ops,
+ 	    sizeof (procfs_list_cursor_t));
+ 	if (rc != 0)
+ 		return (rc);
++#endif
+ 
+ 	struct seq_file *f = filp->private_data;
+ 	procfs_list_cursor_t *cursor = f->private;
+@@ -188,8 +190,23 @@ procfs_list_write(struct file *filp, const char __user *buf, size_t len,
+ 	return (len);
+ }
+ 
++#ifdef	HAVE_PROC_OPS_READ_BUF
++static ssize_t
++procfs_list_write_buf(struct file *filp, char *buf, size_t len,
++    loff_t *ppos)
++{
++	return (procfs_list_write(filp, NULL, len, ppos));
++}
++#endif
++
+ static const kstat_proc_op_t procfs_list_operations = {
+-#ifdef HAVE_PROC_OPS_STRUCT
++#if defined(HAVE_PROC_OPS_STRUCT) && defined(HAVE_PROC_OPS_READ_BUF)
++	.proc_flags	= PROC_ENTRY_proc_seq_ops | PROC_ENTRY_proc_write_buf,
++	.proc_open	= procfs_list_open,
++	.proc_write_buf	= procfs_list_write_buf,
++	.proc_seq_ops	= &procfs_list_seq_ops,
++	.proc_state_size = sizeof (procfs_list_cursor_t),
++#elif defined(HAVE_PROC_OPS_STRUCT)
+ 	.proc_open	= procfs_list_open,
+ 	.proc_write	= procfs_list_write,
+ 	.proc_read	= seq_read,

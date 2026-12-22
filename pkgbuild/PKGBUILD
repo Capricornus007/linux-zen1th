@@ -2,25 +2,38 @@
 # linux-zen1th —— 一切去尖端：
 #   基座 = linux-next（torvalds next 尖端，merge-bot 每日合入；補丁全部已合入整合分支）
 #   ⊕ BORE（CachyOS sched 補丁）⊕ zen-kernel ⊕ xanmod ⊕ cjktty
+#   編譯工具鏈 = clang + lld + ThinLTO（LLVM=1；取代 GCC -O3）
+#   主控台字型：CJK = cjktty 的 Unifont（16x16／32x32），英數 = Spleen
+#                 （merge-bot 用 ci/fonts/merge-spleen.py 併入，prepare 再自檢）
+#   外加 ZFS 核心模組（OpenZFS + Linux 7.4 適配補丁，獨立 split 套件）
 #   編譯目標 znver3（用戶 CPU：Ryzen 5 5600U / Zen 3，2026-11-09 定案；
 #                     lfs-pacman 的 91 包 64/32 位也是同一個目標）
 #   模組精簡 = localmodconfig（ci/lsmod.list）＋ config/keep.fragment 硬需求補回
 # 來源 = 本倉 zen1th 整合分支（merge-bot.yml 維護，衝突即紅、絕不假裝成功）
 _pkgbase=linux-zen1th
 pkgbase=$_pkgbase
-pkgname=("$_pkgbase" "$_pkgbase-headers")
+pkgname=("$_pkgbase" "$_pkgbase-headers" "$_pkgbase-zfs")
 _RepoOwner=Capricornus007
 _integration_branch=zen1th
+_zfscommit=085295464d51469991162079372b26e5214a1466
+_zfsver=2.4.99
+_zfsdir="zfs-${_zfscommit}"
 pkgver=0.r0.g0000000
 pkgrel=1
 pkgdesc="The Linux -next kernel with BORE, Zen, XanMod and cjktty optimizations; znver3, hw-trimmed"
 arch=(x86_64)
 url="https://github.com/$_RepoOwner/linux-zen1th"
 license=(GPL2)
-makedepends=(git bc flex bison openssl python perl rsync cpio kmod zstd)
+makedepends=(git bc flex bison openssl python perl rsync cpio kmod zstd
+             clang lld llvm pahole libtirpc)
 options=(!debug)
-source=("git+https://github.com/$_RepoOwner/linux-zen1th.git#branch=$_integration_branch")
-sha256sums=(SKIP)
+source=(
+  "git+https://github.com/$_RepoOwner/linux-zen1th.git#branch=$_integration_branch"
+  # OpenZFS 指定 commit（2.4.99 master，ci/zfs 三補丁即針對此版測試）
+  "zfs-${_zfscommit}.tar.gz::https://github.com/openzfs/zfs/archive/${_zfscommit}.tar.gz"
+)
+sha256sums=('SKIP'
+            '455324fde4380e6f0f6652a820414f6bb6b1757ca00085b0f0ff61f38302cc88')
 _srcname=linux-zen1th
 
 pkgver() {
@@ -41,7 +54,7 @@ prepare() {
 
   echo "--- config：用戶機底 + localmodconfig 精簡 + KEEP 補回 + znver3 ---"
   cp config/zen1th-x86_64.baseconfig .config
-  make LSMOD=ci/lsmod.list localmodconfig
+  make LLVM=1 LSMOD=ci/lsmod.list localmodconfig
   local opt line
   while IFS= read -r line; do
     case "$line" in
@@ -62,16 +75,26 @@ prepare() {
   # 沒有 CC_OPTIMIZE_FOR_PERFORMANCE_O3（那是 CachyOS/zen 補丁），
   # 所以用官方支援的 KCFLAGS（top Makefile:1224 `KBUILD_CFLAGS += $(KCFLAGS)`
   # 排在 CONFIG 的 -O2 之後，會蓋過去），見 build()。
-  # LTO 不開：arch/Kconfig 只有 LTO_CLANG_*，GCC 工具鏈沒有 LTO_GCC。
   scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
+  # 2026-12-22：改 clang + lld + ThinLTO（LLVM=1）。LTO 選項只有 LTO_CLANG_*，
+  # GCC 工具鏈下 olddefconfig 會落回 LTO_NONE；現在顯式打開 ThinLTO（建置快、
+  # 記憶體低於 FullLTO，本機實測編譯與開機正常）。
+  scripts/config -e LTO_CLANG_THIN -d LTO_NONE -d LTO_CLANG_FULL
   scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
-  make olddefconfig
+  make LLVM=1 olddefconfig
+
+  echo "--- Spleen 英數字形自檢（英數＝Spleen、CJK＝cjktty Unifont）---"
+  python3 ci/fonts/merge-spleen.py --check \
+    lib/fonts/font_cjk_16x16.h lib/fonts/font_cjk_32x32.h \
+    ci/fonts/spleen-8x16.bdf ci/fonts/spleen-16x32.bdf \
+    || { echo "Spleen 字形自檢失敗"; exit 1; }
 
   echo "--- 開機硬項自檢（任一不符即停，絕不產出開不了機的包）---"
   local o
   for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS=y \
            CONFIG_BPF_SYSCALL=y CONFIG_DEBUG_INFO_BTF=y "CONFIG_TUN=m" \
            CONFIG_MZEN3=y CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y \
+           CONFIG_CC_IS_CLANG=y CONFIG_LD_IS_LLD=y CONFIG_LTO_CLANG_THIN=y \
            CONFIG_SCHED_BORE=y CONFIG_DRM_AMDGPU=m \
            CONFIG_RTW89_8852AE=m CONFIG_IKCONFIG=y \
            CONFIG_USB_NET_DRIVERS=m CONFIG_USB_USBNET=m CONFIG_USB_NET_CDCETHER=m \
@@ -86,7 +109,27 @@ prepare() {
 build() {
   cd "$_srcname"
   # KCFLAGS 由 top Makefile 加在 KBUILD_CFLAGS 尾端，蓋掉 CONFIG 的 -O2。
-  make -j"${JOBS:-4}" KCFLAGS=-O3
+  make -j"${JOBS:-4}" LLVM=1 KCFLAGS=-O3
+
+  echo "--- ZFS 核心模組（OpenZFS $_zfsver + Linux 7.4 適配補丁）---"
+  cd "$srcdir/$_zfsdir"
+  local p
+  for p in "$srcdir/$_srcname"/ci/zfs/*.patch; do
+    if patch -Np1 -R --dry-run -s < "$p" >/dev/null 2>&1; then
+      echo "ZFS 補丁已套用：$(basename "$p")"
+    else
+      echo "套用 ZFS 補丁：$(basename "$p")"
+      patch -Np1 < "$p" || { echo "ZFS 補丁套用失敗：$p"; exit 1; }
+    fi
+  done
+  # OpenZFS META 宣告支援到 7.3；只放寬版本上限宣告，不改原始碼語意
+  sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
+  ./autogen.sh
+  # 只建核心模組（不建 userland／不裝 zpool 等指令）
+  KERNEL_LLVM=1 ./configure --with-config=kernel \
+    --with-linux="$srcdir/$_srcname" --with-linux-obj="$srcdir/$_srcname" \
+    --prefix=/usr --sysconfdir=/etc --localstatedir=/var
+  make -j"${JOBS:-4}" LLVM=1
 }
 
 package_linux-zen1th() {
@@ -130,5 +173,29 @@ package_linux-zen1th-headers() {
   install -d "$pkgdir/usr/lib/modules/$release"
   ln -sfn "/usr/src/linux-headers-$release" "$pkgdir/usr/lib/modules/$release/build"
   ln -sfn "/usr/src/linux-headers-$release" "$pkgdir/usr/lib/modules/$release/source"
+}
+
+package_linux-zen1th-zfs() {
+  pkgdesc="OpenZFS $_zfsver kernel modules for $pkgbase"
+  depends=("$_pkgbase=$pkgver-$pkgrel")
+  provides=("zfs" "zfs-kmod=$_zfsver")
+  conflicts=("zfs-kmod")
+  install=ci/linux-zen1th-zfs.install
+  cd "$_srcname"
+  local release; release=$(make -s kernelrelease)
+  local moddir="$pkgdir/usr/lib/modules/$release/extra"
+  install -d "$moddir"
+  local m ko
+  for m in spl zfs; do
+    ko="$srcdir/$_zfsdir/module/$m.ko"
+    if [ ! -f "$ko" ]; then
+      ko=$(find "$srcdir/$_zfsdir" -name "$m.ko" -print -quit)
+    fi
+    [ -n "$ko" ] && [ -f "$ko" ] || { echo "找不到 ZFS 模組：$m.ko"; exit 1; }
+    # 與核心套件 INSTALL_MOD_STRIP=1 一致：去 debug 段後 zstd 壓縮
+    strip --strip-debug "$ko"
+    zstd -T0 -19 -f -q -o "$moddir/$m.ko.zst" "$ko"
+  done
+  ls -l "$moddir"
 }
 # vim:set ts=2 sw=2 et:

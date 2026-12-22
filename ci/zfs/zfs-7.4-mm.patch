@@ -1,0 +1,75 @@
+diff --git a/module/os/linux/zfs/zfs_vnops_os.c b/module/os/linux/zfs/zfs_vnops_os.c
+--- a/module/os/linux/zfs/zfs_vnops_os.c
++++ b/module/os/linux/zfs/zfs_vnops_os.c
+@@ -251,7 +251,13 @@ update_pages(znode_t *zp, int64_t start, int len, objset_t *os)
+ 	for (start &= PAGE_MASK; len > 0; start += PAGE_SIZE) {
+ 		uint64_t nbytes = MIN(PAGE_SIZE - off, len);
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++		struct folio *folio = filemap_lock_folio(mp, start >> PAGE_SHIFT);
++		struct page *pp = IS_ERR_OR_NULL(folio) ? NULL :
++		    folio_page(folio, (start >> PAGE_SHIFT) - folio->index);
++#else
+ 		struct page *pp = find_lock_page(mp, start >> PAGE_SHIFT);
++#endif
+ 		if (pp != NULL && !PageUptodate(pp) && !PageDirty(pp)) {
+ 			/*
+ 			 * Nobody has filled this page yet.  Copying in only
+@@ -319,7 +325,13 @@ mappedread(znode_t *zp, int nbytes, zfs_uio_t *uio)
+ 	for (start &= PAGE_MASK; len > 0; start += PAGE_SIZE) {
+ 		uint64_t bytes = MIN(PAGE_SIZE - off, len);
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++		struct folio *folio = filemap_lock_folio(mp, start >> PAGE_SHIFT);
++		struct page *pp = IS_ERR_OR_NULL(folio) ? NULL :
++		    folio_page(folio, (start >> PAGE_SHIFT) - folio->index);
++#else
+ 		struct page *pp = find_lock_page(mp, start >> PAGE_SHIFT);
++#endif
+ 		if (pp) {
+ 
+ 			/*
+@@ -3866,7 +3878,11 @@ zfs_page_writeback_done(struct page *pp, int err)
+ 	}
+ 
+ 	ClearPageError(pp);
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	folio_end_writeback(page_folio(pp));
++#else
+ 	end_page_writeback(pp);
++#endif
+ }
+ 
+ /*
+@@ -4013,7 +4029,11 @@ zfs_putpage(struct inode *ip, struct page *pp, struct writeback_control *wbc,
+ 	}
+ 
+ 	/* Clear the dirty flag the required locks are held */
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	if (!folio_clear_dirty_for_io(page_folio(pp))) {
++#else
+ 	if (!clear_page_dirty_for_io(pp)) {
++#endif
+ 		unlock_page(pp);
+ 		zfs_rangelock_exit(lr);
+ 		zfs_exit(zfsvfs, FTAG);
+diff --git a/module/os/linux/zfs/zfs_znode_os.c b/module/os/linux/zfs/zfs_znode_os.c
+--- a/module/os/linux/zfs/zfs_znode_os.c
++++ b/module/os/linux/zfs/zfs_znode_os.c
+@@ -1677,7 +1677,16 @@ zfs_zero_partial_page(znode_t *zp, uint64_t start, uint64_t len)
+ 	off = start & (PAGE_SIZE - 1);
+ 	start &= PAGE_MASK;
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	{
++		struct folio *folio = filemap_lock_folio(mp, start >> PAGE_SHIFT);
++
++		pp = IS_ERR_OR_NULL(folio) ? NULL :
++		    folio_page(folio, (start >> PAGE_SHIFT) - folio->index);
++	}
++#else
+ 	pp = find_lock_page(mp, start >> PAGE_SHIFT);
++#endif
+ 	if (pp != NULL && !PageUptodate(pp) && !PageDirty(pp)) {
+ 		/*
+ 		 * Nobody has filled this page yet.  Its filler needs the

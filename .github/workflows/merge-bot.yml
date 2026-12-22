@@ -318,10 +318,23 @@ jobs:
           # 寫 ../meta 會解析成 meta/meta——run #17 就是在這 cp 失敗。
           cp ../config/* config/; cp -r ../ci/* ci/
           cp ../pkgbuild/PKGBUILD PKGBUILD
-          # next 樹的 .gitignore 自帶 `/PKGBUILD` 與 `.*` 規則，`git add -A` 會靜默跳過
-          # PKGBUILD 與 .scm_version（run #21「nothing to commit」實錘）→ 必須 add -f。
-          git add -A; git add -f PKGBUILD
-          git commit -qm "zen1th meta: PKGBUILD/config/keep/lsmod"
+          # 主控台字型：英數／標點／框線／區塊等非 CJK 字形用 Spleen 2.3.0 取代
+          # cjktty 原始字形（Terminus／Unifont 半寬），CJK 保持 cjktty 的 Unifont。
+          # 只覆蓋 Spleen 本身有的 1018 個 codepoint，CJK 資料一個位元都不動；
+          # 腳本會驗證保留區 256..511 全零與 U+4E2D（中）非空白。
+          python3 ci/fonts/merge-spleen.py \
+            lib/fonts/font_cjk_16x16.h lib/fonts/font_cjk_32x32.h \
+            ci/fonts/spleen-8x16.bdf ci/fonts/spleen-16x32.bdf \
+            || { echo "::error::Spleen 字型合併失敗"; exit 1; }
+          python3 ci/fonts/merge-spleen.py --check \
+            lib/fonts/font_cjk_16x16.h lib/fonts/font_cjk_32x32.h \
+            ci/fonts/spleen-8x16.bdf ci/fonts/spleen-16x32.bdf \
+            || { echo "::error::Spleen 字型自檢失敗"; exit 1; }
+          # next 樹的 .gitignore 自帶 `/PKGBUILD`、`.*` 與 `*.patch` 規則，`git add -A` 會靜默
+          # 跳過 PKGBUILD、.scm_version 與 ci/zfs/*.patch（run #21「nothing to commit」實錘）
+          # → 這些必須 add -f。
+          git add -A; git add -f PKGBUILD ci/zfs/*.patch
+          git commit -qm "zen1th meta: PKGBUILD/config/keep/lsmod＋Spleen 英數字型＋ZFS 7.4 補丁"
           # ===== zen1th 推「無上游歷史的單提交快照」=====
           # run #16–#19 四連紅實證：把 270 萬 commit 的 next 史＋整棵樹一次送進
           # GitHub HTTP 後端必 500（unpack 階段的後端限制，postBuffer/HTTP1.1/
@@ -337,6 +350,13 @@ jobs:
           # 推送前硬校驗：build.yml 靠根目錄 PKGBUILD 活命，缺了必須在源頭紅（#21 教訓）。
           git ls-tree HEAD --name-only | grep -qx PKGBUILD || { echo "::error::快照樹缺 PKGBUILD"; exit 1; }
           git ls-tree HEAD --name-only | grep -qx .scm_version || { echo "::error::快照樹缺 .scm_version"; exit 1; }
+          # ci 的字型／ZFS 檔案（.gitignore 的 *.patch 容易靜默漏掉）必須真的在快照樹裡
+          TREE_FILES=$(git ls-tree -r HEAD --name-only)
+          for f in ci/fonts/merge-spleen.py ci/fonts/spleen-8x16.bdf ci/fonts/spleen-16x32.bdf \
+                   ci/zfs/zfs-7.4-version.patch ci/zfs/zfs-7.4-mm.patch ci/zfs/zfs-7.4-procfs.patch \
+                   ci/linux-zen1th-zfs.install; do
+            grep -qx "$f" <<<"$TREE_FILES" || { echo "::error::快照樹缺 $f"; exit 1; }
+          done
           TREE=$(git rev-parse 'zen1th^{tree}')
           PARENT=$(git ls-remote "$GITURL" refs/heads/zen1th | awk '{print $1}')
           if [ -n "$PARENT" ] && ! git cat-file -e "$PARENT" 2>/dev/null; then
