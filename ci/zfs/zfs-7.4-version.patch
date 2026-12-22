@@ -1,0 +1,22 @@
+diff --git a/module/os/linux/zfs/zfs_vnops_os.c b/module/os/linux/zfs/zfs_vnops_os.c
+--- a/module/os/linux/zfs/zfs_vnops_os.c
++++ b/module/os/linux/zfs/zfs_vnops_os.c
+@@ -22,6 +22,7 @@
+ /* Portions Copyright 2007 Jeremy Teo */
+ /* Portions Copyright 2010 Robert Milkowski */
+ 
++#include <linux/version.h>
+ #include <sys/types.h>
+ #include <sys/param.h>
+ #include <sys/time.h>
+diff --git a/module/os/linux/zfs/zfs_znode_os.c b/module/os/linux/zfs/zfs_znode_os.c
+--- a/module/os/linux/zfs/zfs_znode_os.c
++++ b/module/os/linux/zfs/zfs_znode_os.c
+@@ -16,6 +16,7 @@
+ 
+ /* Portions Copyright 2007 Jeremy Teo */
+ 
++#include <linux/version.h>
+ #include <sys/types.h>
+ #include <sys/param.h>
+ #include <sys/time.h>
