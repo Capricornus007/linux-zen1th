@@ -9,3 +9,4 @@ overmount_ns_file_test
 procfs_source_test
 unheld_umount_test
 detach_mounts_test
+fs_removal_test

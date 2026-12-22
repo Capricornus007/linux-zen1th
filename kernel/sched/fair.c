@@ -8593,12 +8593,14 @@ static bool dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 	 * cfs_rq that actually owns it, so use those rather than the old
 	 * cfs_rq_of(&p->se)->curr.
 	 */
-	if ((flags & DEQUEUE_SLEEP) && !(flags & DEQUEUE_DELAYED)) {
+	if ((flags & DEQUEUE_SLEEP) &&
+	    !(flags & (DEQUEUE_DELAYED | DEQUEUE_THROTTLE))) {
 		if (rq->cfs.curr == &p->se)
 			update_curr_eevdf(&rq->cfs);
 		bore_note_sleep(p, rq_clock(rq));
 		if (p->in_iowait ||
-		    !(READ_ONCE(p->__state) & TASK_UNINTERRUPTIBLE))
+		    !(READ_ONCE(p->__state) &
+		      (TASK_UNINTERRUPTIBLE | TASK_RTLOCK_WAIT)))
 			restart_burst_bore(p);
 	}
 #endif /* CONFIG_SCHED_BORE */
@@ -15760,7 +15762,6 @@ static void switched_to_fair(struct rq *rq, struct task_struct *p)
 
 	attach_task_cfs_rq(p);
 #ifdef CONFIG_SCHED_BORE
-	reset_task_bore(p);
 	set_load_weight(p, true);
 #endif /* CONFIG_SCHED_BORE */
 

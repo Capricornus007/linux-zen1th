@@ -770,16 +770,12 @@ static int lynxfb_set_fbinfo(struct fb_info *info, int index)
 			break;
 	}
 
-	/* set par */
-	par->info = info;
-
 	/* set info */
 	line_length = ALIGN((var->xres_virtual * var->bits_per_pixel / 8),
 			    crtc->line_pad);
 
 	info->pseudo_palette = &par->pseudo_palette[0];
 	info->screen_base = crtc->v_screen;
-	info->screen_size = line_length * var->yres_virtual;
 
 	/* set info->fix */
 	fix->type = FB_TYPE_PACKED_PIXELS;

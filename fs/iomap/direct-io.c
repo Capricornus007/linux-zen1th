@@ -66,9 +66,16 @@ static void iomap_dio_submit_bio(const struct iomap_iter *iter,
 {
 	atomic_inc(&dio->ref);
 
-	if (dio->dops && dio->dops->submit_io) {
-		dio->dops->submit_io(iter, bio, pos);
-		return;
+	if (dio->dops) {
+		if (dio->dops->submit_flags & IOMAP_SUBMIT_F_IOEND) {
+			iomap_init_ioend(iter->inode, bio, pos,
+					iomap_ioend_flags(&iter->iomap) |
+					IOMAP_IOEND_DIRECT);
+		}
+		if (dio->dops->submit_io) {
+			dio->dops->submit_io(iter, bio, pos);
+			return;
+		}
 	}
 
 	WARN_ON_ONCE(iter->iomap.flags & IOMAP_F_ANON_WRITE);
@@ -319,7 +326,6 @@ static void iomap_dio_zero(const struct iomap_iter *iter, struct iomap_dio *dio,
 				  REQ_OP_WRITE | REQ_SYNC | REQ_IDLE);
 	fscrypt_set_bio_crypt_ctx(bio, inode, pos, GFP_KERNEL);
 	bio->bi_iter.bi_sector = iomap_sector(&iter->iomap, pos);
-	bio->bi_write_stream = iter->iomap.write_stream;
 	bio->bi_private = dio;
 	bio->bi_end_io = iomap_dio_bio_end_io;
 
@@ -351,7 +357,6 @@ static ssize_t iomap_dio_bio_iter_one(struct iomap_iter *iter,
 	fscrypt_set_bio_crypt_ctx(bio, iter->inode, pos, GFP_KERNEL);
 	bio->bi_iter.bi_sector = iomap_sector(&iter->iomap, pos);
 	bio->bi_write_hint = iter->inode->i_write_hint;
-	bio->bi_write_stream = iter->iomap.write_stream;
 	bio->bi_ioprio = iocb->ki_ioprio;
 	bio->bi_private = dio;
 	bio->bi_end_io = iomap_dio_bio_end_io;

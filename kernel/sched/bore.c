@@ -19,7 +19,6 @@ uint __read_mostly sched_burst_cache_lifetime   = 75000000;
 
 uint __read_mostly sched_credit_cap_us = 16000;
 
-static int __maybe_unused maxval_prio    =   39;
 static int __maybe_unused maxval_6_bits  =   63;
 static int __maybe_unused maxval_8_bits  =  255;
 static int __maybe_unused maxval_12_bits = 4095;
@@ -32,6 +31,39 @@ static int __maybe_unused maxval_1_million = 1000000;
 #define BURST_CACHE_THREAD_LIMIT 126
 
 static u32 bore_reciprocal_lut[BURST_CACHE_SAMPLE_LIMIT + 1];
+
+#ifdef CONFIG_64BIT
+#define BORE_PRIO_EXT 7
+#else
+#define BORE_PRIO_EXT 0
+#endif
+#define BORE_MAX_PRIO (NICE_WIDTH - 1 + BORE_PRIO_EXT)
+
+static const u32 bore_ext_weight_fp[] = {
+	12288, 9830, 7864, 6291, 5033, 4027, 3221,
+};
+
+static const u32 bore_ext_wmult[] = {
+	357913941, 447410632, 559263290, 699101337,
+	873841945, 1092139685, 1365428908,
+};
+
+static inline u32 prio_weight_fp(int prio) {
+	if (prio < NICE_WIDTH)
+		return (u32)sched_prio_to_weight[prio] << 10;
+	return bore_ext_weight_fp[prio - NICE_WIDTH];
+}
+
+static inline u32 prio_wmult(int prio) {
+	if (prio < NICE_WIDTH)
+		return sched_prio_to_wmult[prio];
+	return bore_ext_wmult[prio - NICE_WIDTH];
+}
+
+void load_weight_of_prio_bore(int prio, struct load_weight *lw) {
+	lw->weight     = prio_weight_fp(prio) >> (20 - NICE_0_LOAD_SHIFT);
+	lw->inv_weight = prio_wmult(prio);
+}
 
 DEFINE_STATIC_KEY_TRUE(sched_burst_inherit_key);
 DEFINE_STATIC_KEY_TRUE(sched_burst_ancestor_key);
@@ -82,8 +114,8 @@ static inline u32 calc_burst_penalty(u64 burst_time) {
 
 static inline u64 rescale_slice(u64 delta, u8 old_prio, u8 new_prio) {
 	u64 unscaled, rescaled;
-	unscaled = mul_u64_u32_shr(delta   , sched_prio_to_weight[old_prio], 10);
-	rescaled = mul_u64_u32_shr(unscaled, sched_prio_to_wmult [new_prio], 22);
+	unscaled = mul_u64_u32_shr(delta   , prio_weight_fp(old_prio), 20);
+	rescaled = mul_u64_u32_shr(unscaled, prio_wmult    (new_prio), 22);
 	return rescaled;
 }
 
@@ -99,10 +131,8 @@ static void reweight_task_by_prio(struct task_struct *p, int prio) {
 	if (task_has_idle_policy(p)) return;
 
 	struct sched_entity *se = &p->se;
-	struct load_weight lw = {
-		.weight     = scale_load(sched_prio_to_weight[prio]),
-		.inv_weight = sched_prio_to_wmult[prio],
-	};
+	struct load_weight lw;
+	load_weight_of_prio_bore(prio, &lw);
 
 	if (se->on_rq) {
 		/*
@@ -124,7 +154,7 @@ u8 effective_prio_bore(struct task_struct *p) {
 	if (static_branch_likely(&sched_bore_key))
 		prio += bore_score(p);
 	prio &= ~(prio >> 31);
-	s32 diff = prio - maxval_prio;
+	s32 diff = prio - BORE_MAX_PRIO;
 	prio -= (diff & ~(diff >> 31));
 	return (u8)prio;
 }

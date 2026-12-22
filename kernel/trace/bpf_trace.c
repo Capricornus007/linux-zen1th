@@ -1536,7 +1536,7 @@ static bool tp_prog_is_valid_access(int off, int size, enum bpf_access_type type
 				    const struct bpf_prog *prog,
 				    struct bpf_insn_access_aux *info)
 {
-	if (off < sizeof(void *) || off >= PERF_MAX_TRACE_SIZE)
+	if (off < (int)sizeof(void *) || off >= PERF_MAX_TRACE_SIZE)
 		return false;
 	if (type != BPF_READ)
 		return false;
@@ -3232,9 +3232,27 @@ static bool
 uprobe_multi_link_filter(struct uprobe_consumer *con, struct mm_struct *mm)
 {
 	struct bpf_uprobe *uprobe;
+	struct task_struct *t;
+	bool ret = false;
 
 	uprobe = container_of(con, struct bpf_uprobe, consumer);
-	return uprobe->link->task->mm == mm;
+
+	/*
+	 * The leader's ->mm is NULL once it has exited, so compare with
+	 * the first thread that still has one.
+	 */
+	rcu_read_lock();
+	for_each_thread(uprobe->link->task, t) {
+		struct mm_struct *t_mm = READ_ONCE(t->mm);
+
+		if (t_mm) {
+			ret = t_mm == mm;
+			break;
+		}
+	}
+	rcu_read_unlock();
+
+	return ret;
 }
 
 static int
@@ -3242,9 +3260,21 @@ uprobe_multi_link_handler(struct uprobe_consumer *con, struct pt_regs *regs,
 			  __u64 *data)
 {
 	struct bpf_uprobe *uprobe;
+	struct task_struct *task;
 	int ret;
 
 	uprobe = container_of(con, struct bpf_uprobe, consumer);
+	task = uprobe->link->task;
+
+	/*
+	 * A child forked from the target inherits the breakpoint, but the
+	 * program never runs there, so have it removed. The target's own
+	 * threads always pass the filter; skip it for them.
+	 */
+	if (task && !same_thread_group(current, task) &&
+	    !uprobe_multi_link_filter(con, current->mm))
+		return UPROBE_HANDLER_REMOVE;
+
 	ret = uprobe_prog_run(uprobe, instruction_pointer(regs), regs, false, data);
 	if (uprobe->session)
 		return ret ? UPROBE_HANDLER_IGNORE : 0;

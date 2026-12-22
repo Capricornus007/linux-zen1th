@@ -3507,12 +3507,12 @@ int btf__add_decl_attr(struct btf *btf, const char *value, int ref_type_id,
 }
 
 /*
- * Append new BTF_KIND_LOC_PARAM with specified size.  Values are added via
- * btf__add_loc_param_value().
+ * Append new BTF_KIND_LOC_PARAM with specified size and flags.  Values are
+ * added via btf__add_loc_param_value().
  *
  * - *byte_sz* - size of the type, in bytes (1 through 16);
+ * - *flags* - combination of enum btf_loc_param_flags values;
  * - *opts* - optional settings:
- *   - *flags* - combination of enum btf_loc_param_flags values;
  *   - *name* - name of the ELF section the address is relative to, allowed
  *     only for BTF_LOC_PARAM_ADDR location, can be NULL or empty;
  *
@@ -3520,14 +3520,13 @@ int btf__add_decl_attr(struct btf *btf, const char *value, int ref_type_id,
  *   -  >0, type ID of newly added BTF type;
  *   - <0, on error.
  */
-int btf__add_loc_param_opts(struct btf *btf, __u32 byte_sz,
+int btf__add_loc_param_opts(struct btf *btf, __u32 byte_sz, __u32 flags,
 			    const struct btf_loc_param_opts *opts)
 {
 	struct btf_loc_param *p;
 	struct btf_type *t;
 	int sz, err, name_off = 0;
 	const char *name;
-	__u32 flags;
 
 	if (!OPTS_VALID(opts, btf_loc_param_opts))
 		return libbpf_err(-EINVAL);
@@ -3536,7 +3535,6 @@ int btf__add_loc_param_opts(struct btf *btf, __u32 byte_sz,
 		return libbpf_err(-EINVAL);
 
 	name = OPTS_GET(opts, name, NULL);
-	flags = OPTS_GET(opts, flags, 0);
 
 	/* only the address can have a name */
 	if (!str_is_empty(name) && !(flags & BTF_LOC_PARAM_ADDR))
@@ -3580,9 +3578,7 @@ int btf__add_loc_param_opts(struct btf *btf, __u32 byte_sz,
  */
 int btf__add_loc_param(struct btf *btf, __u32 byte_sz, __u32 flags)
 {
-	LIBBPF_OPTS(btf_loc_param_opts, opts, .flags = flags);
-
-	return btf__add_loc_param_opts(btf, byte_sz, &opts);
+	return btf__add_loc_param_opts(btf, byte_sz, flags, NULL);
 }
 
 /*
@@ -4442,6 +4438,8 @@ struct btf_dedup {
 	 * BTF is considered to be immutable.
 	 */
 	bool hypot_adjust_canon;
+	/* Merge FUNCs of split BTF into identical FUNCs of base BTF */
+	bool merge_base_funcs;
 	/* Various option modifying behavior of algorithm */
 	struct btf_dedup_opts opts;
 	/* temporary strings deduplication state */
@@ -4534,6 +4532,7 @@ static struct btf_dedup *btf_dedup_new(struct btf *btf, const struct btf_dedup_o
 
 	d->btf = btf;
 	d->btf_ext = OPTS_GET(opts, btf_ext, NULL);
+	d->merge_base_funcs = OPTS_GET(opts, merge_base_funcs, false);
 
 	d->dedup_table = hashmap__new(hash_fn, btf_dedup_equal_fn, NULL);
 	if (IS_ERR(d->dedup_table)) {
@@ -5072,12 +5071,17 @@ static int btf_dedup_prep(struct btf_dedup *d)
 		case BTF_KIND_LOCSEC:
 			/* VAR DATASEC and LOCSEC are never hash/deduplicated */
 			continue;
+		case BTF_KIND_FUNC:
+			/* A FUNC of split BTF can't resolve to one which isn't hashed */
+			if (!d->merge_base_funcs)
+				continue;
+			h = btf_hash_common(t);
+			break;
 		case BTF_KIND_CONST:
 		case BTF_KIND_VOLATILE:
 		case BTF_KIND_RESTRICT:
 		case BTF_KIND_PTR:
 		case BTF_KIND_FWD:
-		case BTF_KIND_FUNC:
 		case BTF_KIND_FLOAT:
 		case BTF_KIND_TYPE_TAG:
 			h = btf_hash_common(t);

@@ -1586,7 +1586,7 @@ enum walk_flags {
 };
 
 /* see __detach_mounts() */
-static inline bool mountpoint_removed(const struct path *path)
+static inline bool mountpoint_uncovered(const struct path *path)
 {
 	return unlikely(READ_ONCE(path->dentry->d_flags) & DCACHE_UNCOVERED) &&
 	       d_unhashed(path->dentry) && !path_mounted(path);
@@ -1639,7 +1639,7 @@ static int __traverse_mounts(struct path *path, unsigned flags, bool *jumped,
 			}
 		}
 
-		if (!(walk_flags & WALK_HELD) && mountpoint_removed(path)) {
+		if (!(walk_flags & WALK_HELD) && mountpoint_uncovered(path)) {
 			ret = -ESTALE;
 			break;
 		}
@@ -6230,6 +6230,11 @@ int vfs_rename(struct renamedata *rd)
 	}
 	if (error)
 		return error;
+
+	/* The whiteout is a new inode that the caller owns. */
+	if ((flags & RENAME_WHITEOUT) &&
+	    !fsuidgid_has_mapping(old_dir->i_sb, rd->mnt_idmap))
+		return -EOVERFLOW;
 
 	if (!old_dir->i_op->rename)
 		return -EPERM;

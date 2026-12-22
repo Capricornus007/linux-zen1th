@@ -26,9 +26,6 @@
 		reg = <0x00000000 0x20000000>;
 	};
 
-};
-
-&{/} {
 	regulator-hdd1power {
 		compatible = "regulator-fixed";
 		regulator-name = "hdd1power";
@@ -72,9 +69,7 @@
 		regulator-boot-on;
 		gpio = <&gpio1 11 GPIO_ACTIVE_HIGH>;
 	};
-};
 
-&{/} {
 	clocks {
 		g762_clk: g762-oscillator {
 			compatible = "fixed-clock";

@@ -1794,7 +1794,7 @@ void trace_buffered_event_enable(void)
 
 	for_each_tracing_cpu(cpu) {
 		page = alloc_pages_node(cpu_to_node(cpu),
-					GFP_KERNEL | __GFP_NORETRY, 0);
+					GFP_KERNEL | __GFP_NORETRY | __GFP_ZERO, 0);
 		/* This is just an optimization and can handle failures */
 		if (!page) {
 			pr_err("Failed to allocate event buffer\n");
@@ -1802,9 +1802,12 @@ void trace_buffered_event_enable(void)
 		}
 
 		event = page_address(page);
-		memset(event, 0, sizeof(*event));
 
-		per_cpu(trace_buffered_event, cpu) = event;
+		/*
+		 * Order page zeroing before publishing the buffer pointer
+		 * to remote CPUs.
+		 */
+		smp_store_release(&per_cpu(trace_buffered_event, cpu), event);
 
 		scoped_guard(preempt) {
 			if (cpu == smp_processor_id() &&
@@ -1853,8 +1856,10 @@ void trace_buffered_event_disable(void)
 	synchronize_rcu();
 
 	for_each_tracing_cpu(cpu) {
-		free_page((unsigned long)per_cpu(trace_buffered_event, cpu));
-		per_cpu(trace_buffered_event, cpu) = NULL;
+		struct ring_buffer_event *event = per_cpu(trace_buffered_event, cpu);
+
+		WRITE_ONCE(per_cpu(trace_buffered_event, cpu), NULL);
+		free_page((unsigned long)event);
 	}
 
 	/*
@@ -1906,7 +1911,8 @@ trace_event_buffer_lock_reserve(struct trace_buffer **current_rb,
 		 * is still quicker than no copy on match, but having
 		 * to discard out of the ring buffer on a failed match.
 		 */
-		if ((entry = __this_cpu_read(trace_buffered_event))) {
+		entry = READ_ONCE(*raw_cpu_ptr(&trace_buffered_event));
+		if (entry) {
 			int max_len = PAGE_SIZE - struct_size(entry, array, 1);
 
 			val = this_cpu_inc_return(trace_buffered_event_cnt);
@@ -4418,7 +4424,6 @@ static const char readme_msg[] =
 	"\t            [:sort=<field1[,field2,...]>]\n"
 	"\t            [:size=#entries]\n"
 	"\t            [:pause][:continue][:clear]\n"
-	"\t            [:name=histname1]\n"
 	"\t            [:nohitcount]\n"
 	"\t            [:<handler>.<action>]\n"
 	"\t            [if <filter>]\n\n"
@@ -4448,15 +4453,10 @@ static const char readme_msg[] =
 	"\t    be modified by appending '.descending' or '.ascending' to a\n"
 	"\t    sort field.  The 'size' parameter can be used to specify more\n"
 	"\t    or fewer than the default 2048 entries for the hashtable size.\n"
-	"\t    If a hist trigger is given a name using the 'name' parameter,\n"
-	"\t    its histogram data will be shared with other triggers of the\n"
-	"\t    same name, and trigger hits will update this common data.\n\n"
 	"\t    Reading the 'hist' file for the event will dump the hash\n"
 	"\t    table in its entirety to stdout.  If there are multiple hist\n"
 	"\t    triggers attached to an event, there will be a table for each\n"
-	"\t    trigger in the output.  The table displayed for a named\n"
-	"\t    trigger will be the same as any other instance having the\n"
-	"\t    same name.  The default format used to display a given field\n"
+	"\t    trigger in the output. The default format used to display a given field\n"
 	"\t    can be modified by appending any of the following modifiers\n"
 	"\t    to the field name, as applicable:\n\n"
 	"\t            .hex        display a number as a hex value\n"

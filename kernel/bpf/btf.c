@@ -81,12 +81,12 @@
  * but it can also refer to a later btf_type object.
  *
  * For example, to describe "const void *".  A btf_type
- * object describing "const" may refer to another btf_type
- * object describing "void *".  This type-reference is done
- * by specifying type_id:
+ * object describing a pointer may refer to another btf_type
+ * object describing "const void".  This type-reference is
+ * done by specifying type_id:
  *
- * [1] CONST (anon) type_id=2
- * [2] PTR (anon) type_id=0
+ * [1] PTR (anon) type_id=2
+ * [2] CONST (anon) type_id=0
  *
  * The above is the btf_verifier debug log:
  *   - Each line started with "[?]" is a btf_type object
@@ -7513,6 +7513,12 @@ static const struct bpf_raw_tp_null_args raw_tp_null_args[] = {
 	{ "neigh_update", 0x10 },
 	/* snd_firewire_lib */
 	{ "amdtp_packet", 0x100 },
+	/* These fire after a callback that can free the argument */
+	{ "qdisc_enqueue", 0x400 },
+	{ "net_dev_xmit", 0x4 },
+	{ "workqueue_execute_end", 0x4 },
+	{ "timer_expire_exit", 0x4 },
+	{ "hrtimer_expire_exit", 0x4 },
 };
 
 u64 btf_raw_tp_null_mask(const struct bpf_prog *prog)
@@ -7633,7 +7639,14 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 		return false;
 	}
 
-	if (size != sizeof(u64)) {
+	/*
+	 * CO-RE relocates __bpf_md_ptr() iter ctx loads to sizeof(void *) on
+	 * 32-bit kernels; non-sign-extending loads zero-extend cleanly.
+	 */
+	if (size != sizeof(u64) &&
+	    !(prog->type == BPF_PROG_TYPE_TRACING &&
+	      prog->expected_attach_type == BPF_TRACE_ITER &&
+	      size == sizeof(void *) && !info->is_ldsx)) {
 		bpf_log(log, "func '%s' size %d must be 8\n",
 			tname, size);
 		return false;
@@ -7726,7 +7739,10 @@ bool btf_ctx_access(int off, int size, enum bpf_access_type type,
 			/* Is the current arg IS_ERR? */
 			if (raw_tp_null_args[i].mask & (0x2ULL << (arg * 4)))
 				ptr_err_raw_tp = true;
-			/* It can be NULL, and programs that do not check it have to load */
+			/*
+			 * It can be NULL or freed, and programs that read it
+			 * have to load
+			 */
 			if (raw_tp_null_args[i].mask & (0x4ULL << (arg * 4)))
 				info->reg_type = PTR_TO_BTF_ID | PTR_UNTRUSTED;
 			break;

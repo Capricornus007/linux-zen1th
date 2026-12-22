@@ -20,6 +20,7 @@
 #include <uapi/linux/btf.h>
 #include <linux/ctype.h>
 #include <linux/filter.h>
+#include <linux/sched/isolation.h>
 #include <linux/sched/signal.h>
 #include <linux/skbuff.h>
 #include <linux/static_call.h>
@@ -1168,6 +1169,31 @@ lookup_ready:
 	return ret;
 }
 
+int bpf_kallsyms_query_name(unsigned int *symnum,
+			    const struct kallsyms_name_query *q,
+			    unsigned long *value, char *sym)
+{
+	struct bpf_ksym *ksym;
+	unsigned int it = 0;
+
+	if (!bpf_jit_kallsyms_enabled())
+		return -ENOENT;
+
+	guard(rcu)();
+	list_for_each_entry_rcu(ksym, &bpf_kallsyms, lnode) {
+		if (it < *symnum || strncmp(ksym->name, q->name, q->cmp_len)) {
+			it++;
+			continue;
+		}
+
+		strscpy(sym, ksym->name, KSYM_NAME_LEN);
+		*value = ksym->start;
+		*symnum = it;
+		return 0;
+	}
+	return -ENOENT;
+}
+
 int bpf_jit_add_poke_descriptor(struct bpf_prog *prog,
 				struct bpf_jit_poke_descriptor *poke)
 {
@@ -1218,6 +1244,7 @@ int bpf_jit_add_poke_descriptor(struct bpf_prog *prog,
 struct bpf_prog_pack {
 	struct list_head list;
 	void *ptr;
+	bool unpriv_cbpf; /* Pack used for unprivileged cBPF only */
 	/* Chunks that were in use since the last predictor flush */
 	unsigned long *dirty_map;
 	unsigned long bitmap[];
@@ -1237,10 +1264,15 @@ DEFINE_STATIC_CALL_NULL(bpf_arch_pred_flush, bpf_arch_pred_flush);
  */
 DEFINE_STATIC_KEY_FALSE(bpf_pred_flush_enabled);
 
+/* This CPU may have predictions into unprivileged cBPF packs */
+DEFINE_PER_CPU(bool, bpf_pred_dirty);
+
 #define BPF_PROG_SIZE_TO_NBITS(size)	(round_up(size, BPF_PROG_CHUNK_SIZE) / BPF_PROG_CHUNK_SIZE)
 
 static DEFINE_MUTEX(pack_mutex);
 static LIST_HEAD(pack_list);
+/* Never freed, since a new cBPF pack interrupts all CPUs; for systems with nohz_full= CPUs */
+static struct bpf_prog_pack *first_cbpf_pack;
 
 /*
  * Held by the readers of dirty_map. The map is cleaned before the flush,
@@ -1303,16 +1335,18 @@ out:
 
 void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool was_classic)
 {
-	bool need_clean;
+	bool unpriv_cbpf;
 	unsigned int nbits = BPF_PROG_SIZE_TO_NBITS(size);
 	struct bpf_prog_pack *pack, *p;
 	bool flush = false;
 	unsigned long pos;
 	void *ptr = NULL;
+	int cpu;
 
-	/* Flush only for cBPF as it may contain a crafted gadget */
-	need_clean = was_classic && static_branch_unlikely(&bpf_pred_flush_enabled);
-	if (need_clean)
+	/* Flush only for unprivileged cBPF as it may contain a crafted gadget */
+	unpriv_cbpf = was_classic && static_branch_unlikely(&bpf_pred_flush_enabled) &&
+		      !capable_noaudit(CAP_SYS_ADMIN);
+	if (unpriv_cbpf)
 		mutex_lock(&pack_flush_mutex);
 
 	mutex_lock(&pack_mutex);
@@ -1323,7 +1357,7 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 		 * safe because cBPF programs (the unprivileged attack surface)
 		 * are bounded well below a pack size.
 		 */
-		if (need_clean)
+		if (unpriv_cbpf)
 			pr_warn_once("BPF: Predictors not flushed for allocations greater than BPF_PROG_PACK_SIZE\n");
 		size = round_up(size, PAGE_SIZE);
 		ptr = bpf_jit_alloc_exec(size);
@@ -1342,9 +1376,11 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 		goto out;
 	}
 
-	if (need_clean) {
+	if (unpriv_cbpf) {
 		/* Prefer a clean area over a flush */
 		list_for_each_entry(pack, &pack_list, list) {
+			if (!pack->unpriv_cbpf)
+				continue;
 			pos = bitmap_find_next_zero_area(pack->dirty_map, BPF_PROG_CHUNK_COUNT, 0,
 							 nbits, 0);
 			if (pos < BPF_PROG_CHUNK_COUNT)
@@ -1353,6 +1389,8 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 	}
 
 	list_for_each_entry(pack, &pack_list, list) {
+		if (pack->unpriv_cbpf != unpriv_cbpf)
+			continue;
 		pos = bitmap_find_next_zero_area(pack->bitmap, BPF_PROG_CHUNK_COUNT, 0, nbits, 0);
 		if (pos < BPF_PROG_CHUNK_COUNT)
 			goto found_free_area;
@@ -1363,9 +1401,17 @@ void *bpf_prog_pack_alloc(u32 size, bpf_jit_fill_hole_t bpf_fill_ill_insns, bool
 		goto out;
 
 	pos = 0;
+	if (unpriv_cbpf) {
+		pack->unpriv_cbpf = true;
+		if (housekeeping_enabled(HK_TYPE_KERNEL_NOISE) && !first_cbpf_pack)
+			first_cbpf_pack = pack;
+		/* Any CPU could have run eBPF or a module at these addresses */
+		for_each_possible_cpu(cpu)
+			WRITE_ONCE(per_cpu(bpf_pred_dirty, cpu), true);
+	}
 
 found_free_area:
-	if (need_clean) {
+	if (unpriv_cbpf) {
 		/*
 		 * The flush below covers all chunks that are free now. Chunks in
 		 * use stay dirty, the rest become clean.
@@ -1386,7 +1432,7 @@ out:
 	if (flush)
 		static_call_cond(bpf_arch_pred_flush)();
 
-	if (need_clean)
+	if (unpriv_cbpf)
 		mutex_unlock(&pack_flush_mutex);
 
 	return ptr;
@@ -1423,7 +1469,8 @@ void bpf_prog_pack_free(void *ptr, u32 size)
 
 	bitmap_clear(pack->bitmap, pos, nbits);
 
-	if (bitmap_find_next_zero_area(pack->bitmap, BPF_PROG_CHUNK_COUNT, 0,
+	if (pack != first_cbpf_pack &&
+	    bitmap_find_next_zero_area(pack->bitmap, BPF_PROG_CHUNK_COUNT, 0,
 				       BPF_PROG_CHUNK_COUNT, 0) == 0) {
 		list_del(&pack->list);
 		bpf_jit_free_exec(pack->ptr);
@@ -3106,7 +3153,9 @@ static bool bpf_prog_select_interpreter(struct bpf_prog *fp)
 {
 	bool select_interpreter = false;
 #ifndef CONFIG_BPF_JIT_ALWAYS_ON
-	u32 stack_depth = max_t(u32, fp->aux->stack_depth, 1);
+	/* The target of a tail call runs in the frame of the caller */
+	u32 min_depth = fp->aux->tail_call_reachable ? MAX_BPF_STACK : 1;
+	u32 stack_depth = max(fp->aux->stack_depth, min_depth);
 	u32 idx = (round_up(stack_depth, 32) / 32) - 1;
 
 	/* may_goto may cause stack size > 512, leading to idx out-of-bounds.
@@ -3184,6 +3233,14 @@ static struct bpf_prog *bpf_prog_jit_compile(struct bpf_verifier_env *env, struc
 {
 #ifdef CONFIG_BPF_JIT
 	struct bpf_prog *orig_prog;
+
+	/*
+	 * A JIT without subprog tail calls can run the target in the frame of
+	 * the caller. On top of MAX_BPF_STACK the target needs 8 bytes for
+	 * may_goto and 24 bytes for inlined bpf_loop().
+	 */
+	if (prog->aux->tail_call_reachable && !bpf_jit_supports_subprog_tailcalls())
+		prog->aux->stack_depth = MAX_BPF_STACK + 32;
 
 	prog->aux->uses_arena_insns = bpf_prog_has_arena_insns(prog);
 	if (!bpf_prog_need_blind(prog))

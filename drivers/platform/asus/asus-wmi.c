@@ -69,6 +69,7 @@ module_param(fnlock_default, bool, 0444);
 #define NOTIFY_KBD_BRTDWN		0xc5
 #define NOTIFY_KBD_BRTTOGGLE		0xc7
 #define NOTIFY_KBD_FBM			0x99
+#define NOTIFY_KBD_TTP_VIVO		0x9d
 #define NOTIFY_KBD_TTP			0xae
 #define NOTIFY_LID_FLIP			0xfa
 #define NOTIFY_LID_FLIP_ROG		0xbd
@@ -1596,7 +1597,7 @@ static DEVICE_ATTR_RW(mcu_powersave);
 /* Battery ********************************************************************/
 
 /* The battery maximum charging percentage */
-static int charge_end_threshold;
+static int charge_end_threshold = -1;
 
 static ssize_t charge_control_end_threshold_store(struct device *dev,
 						  struct device_attribute *attr,
@@ -2461,18 +2462,18 @@ static void asus_hotplug_work(struct work_struct *work)
 
 static int asus_setup_pci_hotplug(struct asus_wmi *asus)
 {
-	int ret = -ENOMEM;
 	struct pci_bus *bus = pci_find_bus(0, 1);
+	struct workqueue_struct *workqueue;
+	int ret;
 
 	if (!bus) {
 		pr_err("Unable to find wifi PCI bus\n");
 		return -ENODEV;
 	}
 
-	asus->hotplug_workqueue =
-	    create_singlethread_workqueue("hotplug_workqueue");
-	if (!asus->hotplug_workqueue)
-		goto error_workqueue;
+	workqueue = create_singlethread_workqueue("hotplug_workqueue");
+	if (!workqueue)
+		return -ENOMEM;
 
 	INIT_WORK(&asus->hotplug_work, asus_hotplug_work);
 
@@ -2481,16 +2482,19 @@ static int asus_setup_pci_hotplug(struct asus_wmi *asus)
 	ret = pci_hp_register(&asus->hotplug_slot, bus, 0, "asus-wifi");
 	if (ret) {
 		pr_err("Unable to register hotplug slot - %d\n", ret);
-		goto error_register;
+		asus->hotplug_slot.ops = NULL;
+		/*
+		 * If another driver owns PCI hotplug, the notifier can
+		 * still update the WLAN rfkill state.
+		 */
+		if (ret != -EBUSY) {
+			destroy_workqueue(workqueue);
+			return ret;
+		}
 	}
 
+	asus->hotplug_workqueue = workqueue;
 	return 0;
-
-error_register:
-	asus->hotplug_slot.ops = NULL;
-	destroy_workqueue(asus->hotplug_workqueue);
-error_workqueue:
-	return ret;
 }
 
 /*
@@ -2573,9 +2577,13 @@ static void asus_wmi_rfkill_exit(struct asus_wmi *asus)
 	if (asus->driver->wlan_ctrl_by_user && ashs_present())
 		return;
 
-	asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P5");
-	asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P6");
-	asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P7");
+	if (asus->hotplug_workqueue) {
+		asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P5");
+		asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P6");
+		asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P7");
+		destroy_workqueue(asus->hotplug_workqueue);
+		asus->hotplug_workqueue = NULL;
+	}
 	if (asus->wlan.rfkill) {
 		rfkill_unregister(asus->wlan.rfkill);
 		rfkill_destroy(asus->wlan.rfkill);
@@ -2588,8 +2596,6 @@ static void asus_wmi_rfkill_exit(struct asus_wmi *asus)
 	asus_rfkill_hotplug(asus);
 	if (asus->hotplug_slot.ops)
 		pci_hp_deregister(&asus->hotplug_slot);
-	if (asus->hotplug_workqueue)
-		destroy_workqueue(asus->hotplug_workqueue);
 
 	if (asus->bluetooth.rfkill) {
 		rfkill_unregister(asus->bluetooth.rfkill);
@@ -2665,12 +2671,8 @@ static int asus_wmi_rfkill_init(struct asus_wmi *asus)
 		goto exit;
 
 	result = asus_setup_pci_hotplug(asus);
-	/*
-	 * If we get -EBUSY then something else is handling the PCI hotplug -
-	 * don't fail in this case
-	 */
-	if (result == -EBUSY)
-		result = 0;
+	if (result)
+		goto exit;
 
 	asus_register_rfkill_notifier(asus, "\\_SB.PCI0.P0P5");
 	asus_register_rfkill_notifier(asus, "\\_SB.PCI0.P0P6");
@@ -3674,7 +3676,7 @@ static int fan_curve_get_factory_default(struct asus_wmi *asus, u32 fan_dev)
 	err = asus_wmi_evaluate_method_buf(asus->dsts_id, fan_dev, mode, buf,
 					   FAN_CURVE_BUF_LEN);
 	if (err) {
-		pr_warn("%s (0x%08x) failed: %d\n", __func__, fan_dev, err);
+		pr_debug("%s (0x%08x) failed: %d\n", __func__, fan_dev, err);
 		return err;
 	}
 
@@ -4771,6 +4773,12 @@ static void asus_wmi_handle_event_code(int code, struct asus_wmi *asus)
 		return;
 	}
 
+	if (code == NOTIFY_KBD_TTP_VIVO &&
+	    asus->throttle_thermal_policy_dev == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO) {
+		platform_profile_cycle();
+		return;
+	}
+
 	if (code == NOTIFY_KBD_FBM || code == NOTIFY_KBD_TTP) {
 		if (asus->fan_boost_mode_available)
 			fan_boost_mode_switch_next(asus);
@@ -5406,7 +5414,7 @@ static void asus_wmi_remove(struct platform_device *device)
 
 /* Platform driver - hibernate/resume callbacks *******************************/
 
-static int asus_hotk_thaw(struct device *device)
+static int asus_wmi_thaw(struct device *device)
 {
 	struct asus_wmi *asus = dev_get_drvdata(device);
 
@@ -5425,7 +5433,7 @@ static int asus_hotk_thaw(struct device *device)
 	return 0;
 }
 
-static int asus_hotk_resume(struct device *device)
+static int asus_wmi_resume(struct device *device)
 {
 	struct asus_wmi *asus = dev_get_drvdata(device);
 
@@ -5440,7 +5448,7 @@ static int asus_hotk_resume(struct device *device)
 	return 0;
 }
 
-static int asus_hotk_restore(struct device *device)
+static int asus_wmi_restore(struct device *device)
 {
 	struct asus_wmi *asus = dev_get_drvdata(device);
 	int bl;
@@ -5483,11 +5491,16 @@ static int asus_hotk_restore(struct device *device)
 	if (asus_wmi_has_fnlock_key(asus))
 		asus_wmi_fnlock_update(asus);
 
+	if (asus->battery_rsoc_available &&
+	    charge_end_threshold >= 0 && charge_end_threshold <= 100)
+		asus_wmi_set_devstate(ASUS_WMI_DEVID_RSOC,
+				      charge_end_threshold, NULL);
+
 	asus_wmi_tablet_mode_get_state(asus);
 	return 0;
 }
 
-static int asus_hotk_prepare(struct device *device)
+static int asus_wmi_prepare(struct device *device)
 {
 	if (use_ally_mcu_hack == ASUS_WMI_ALLY_MCU_HACK_ENABLED) {
 		acpi_execute_simple_method(NULL, ASUS_USB0_PWR_EC0_CSEE,
@@ -5531,10 +5544,10 @@ static void asus_s2idle_check_unregister(void) {}
 #endif /* CONFIG_SUSPEND */
 
 static const struct dev_pm_ops asus_pm_ops = {
-	.thaw = asus_hotk_thaw,
-	.restore = asus_hotk_restore,
-	.resume = asus_hotk_resume,
-	.prepare = asus_hotk_prepare,
+	.thaw = asus_wmi_thaw,
+	.restore = asus_wmi_restore,
+	.resume = asus_wmi_resume,
+	.prepare = asus_wmi_prepare,
 };
 
 /* Registration ***************************************************************/

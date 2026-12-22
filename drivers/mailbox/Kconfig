@@ -218,6 +218,17 @@ config MAILBOX_TEST
 	  Test client to help with testing new Controller driver
 	  implementations.
 
+config MARVELL_MHU
+	tristate "Marvell Message Handling Unit"
+	depends on ARM64 || (COMPILE_TEST && 64BIT)
+	depends on PCI_MSI && OF
+	help
+	  This driver adds support for Marvell MHU controller.
+	  The MHU mailbox is used by SCMI for OcteonTX and OcteonTX2
+	  to control various aspects of platform operation like cpufreq
+	  or sensors. The controller supports single channel to SCP.
+	  Say Y here to build this module. If unsure say N.
+
 config POLARFIRE_SOC_MAILBOX
 	tristate "PolarFire SoC (MPFS) Mailbox"
 	depends on HAS_IOMEM
@@ -433,13 +444,14 @@ config AXIADO_MAILBOX
 	  Axiado SoCs.
 	  If unsure, say N.
 
-config ZHIHE_A210_MBOX
-	bool "Zhihe A210 AP to E902 mailbox"
-	depends on OF && (ARCH_ZHIHE || COMPILE_TEST)
+config GOOGLE_MBA
+	tristate "Google Tensor MailBox Array (MBA)"
+	depends on ARCH_GOOGLE || COMPILE_TEST
+	depends on OF
+	depends on HAS_IOMEM
 	help
-	  Mailbox driver for the doorbells between the application
-	  processors and the E902 management core of the Zhihe A210. The
-	  doorbells carry no data, so clients pass their messages through
-	  shared memory. Say Y to use the SCMI firmware on the E902.
-
+	  An implementation of the Google MailBox Array (MBA) driver present in
+	  Google Tensor SoCs starting with Laguna (G5). It is used for
+	  inter-processor communication between the application processor and
+	  co-processors.
 endif

@@ -1814,6 +1814,8 @@ struct tp_nvram_state {
 /* kthread for the hotkey poller */
 static struct task_struct *tpacpi_hotkey_task;
 
+static bool hotkey_input_enabled;
+
 /*
  * Acquire spinlock to write poller control variables as an
  * atomic block.
@@ -1855,7 +1857,6 @@ static u32 hotkey_reserved_mask;	/* events better left disabled */
 static u32 hotkey_driver_mask;		/* events needed by the driver */
 static u32 hotkey_user_mask;		/* events visible to userspace */
 static u32 hotkey_acpi_mask;		/* events enabled in firmware */
-static bool hotkey_input_enabled;
 
 static bool tpacpi_driver_event(const unsigned int hkey_event);
 static void hotkey_poll_setup(const bool may_warn);
@@ -2546,17 +2547,6 @@ static void hotkey_poll_set_freq(unsigned int freq)
 	hotkey_poll_freq = freq;
 }
 
-#else /* CONFIG_THINKPAD_ACPI_HOTKEY_POLL */
-
-static void hotkey_poll_setup(const bool __unused)
-{
-}
-
-static void hotkey_poll_stop_sync(void)
-{
-}
-#endif /* CONFIG_THINKPAD_ACPI_HOTKEY_POLL */
-
 static int hotkey_inputdev_open(struct input_dev *dev)
 {
 	guard(mutex)(&hotkey_mutex);
@@ -2574,6 +2564,20 @@ static void hotkey_inputdev_close(struct input_dev *dev)
 	hotkey_input_enabled = false;
 	hotkey_poll_setup(false);
 }
+
+#else /* CONFIG_THINKPAD_ACPI_HOTKEY_POLL */
+
+static void hotkey_poll_setup(const bool __unused)
+{
+}
+
+static void hotkey_poll_stop_sync(void)
+{
+}
+
+#define hotkey_inputdev_open	NULL
+#define hotkey_inputdev_close	NULL
+#endif /* CONFIG_THINKPAD_ACPI_HOTKEY_POLL */
 
 /* sysfs hotkey enable ------------------------------------------------- */
 static ssize_t hotkey_enable_show(struct device *dev,
@@ -3545,8 +3549,8 @@ static int __init hotkey_init(struct ibm_init_struct *iibm)
 		return res;
 	}
 
-	tpacpi_inputdev->open = &hotkey_inputdev_open;
-	tpacpi_inputdev->close = &hotkey_inputdev_close;
+	tpacpi_inputdev->open = hotkey_inputdev_open;
+	tpacpi_inputdev->close = hotkey_inputdev_close;
 
 	/* Enable TrackPoint doubletap event reporting by default. */
 	tp_features.trackpoint_doubletap_enable = 1;
@@ -9822,6 +9826,14 @@ static int tpacpi_battery_probe(int battery)
 		sizeof(battery_info.batteries[battery]));
 
 	/*
+	 * If the EC does not provide GET_STOP, stop_support stays clear and
+	 * charge_stop is never probed.  Default it to 100 (no upper limit)
+	 * so that the cross check in tpacpi_battery_store() does not reject
+	 * every charge_start value.
+	 */
+	battery_info.batteries[battery].charge_stop = 100;
+
+	/*
 	 * 1) Get the current start threshold
 	 * 2) Check for support
 	 * 3) Get the current stop threshold
@@ -9970,16 +9982,15 @@ static ssize_t tpacpi_battery_store(int what,
 			return -EINVAL;
 		if (value < battery_info.batteries[battery].charge_start)
 			return -EINVAL;
-		battery_info.batteries[battery].charge_stop = value;
 		/*
 		 * When 100 is passed to stop, we need to flip
 		 * it to 0 as that the EC understands that as
 		 * "Default", which will charge to 100%
 		 */
-		if (value == 100)
-			value = 0;
-		if (tpacpi_battery_set(THRESHOLD_STOP, battery, value))
-			return -EINVAL;
+		if (tpacpi_battery_set(THRESHOLD_STOP, battery,
+				       value == 100 ? 0 : value))
+			return -ENODEV;
+		battery_info.batteries[battery].charge_stop = value;
 		return count;
 	default:
 		pr_crit("Wrong parameter: %d", what);

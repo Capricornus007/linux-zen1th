@@ -1883,12 +1883,19 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	if (ret < 0)
 		goto out_unlock;
 
-	if (UCSI_CONCAP(con, OPMODE_DRP))
+	if (UCSI_CONCAP(con, OPMODE_DRP)) {
 		cap->data = TYPEC_PORT_DRD;
-	else if (UCSI_CONCAP(con, OPMODE_DFP))
+	} else if (UCSI_CONCAP(con, OPMODE_DFP)) {
 		cap->data = TYPEC_PORT_DFP;
-	else if (UCSI_CONCAP(con, OPMODE_UFP))
+		if (ucsi->version >= UCSI_VERSION_1_1 &&
+		    UCSI_CONCAP(con, SWAP_TO_UFP_V1_1))
+			cap->data = TYPEC_PORT_DRD;
+	} else if (UCSI_CONCAP(con, OPMODE_UFP)) {
 		cap->data = TYPEC_PORT_UFP;
+		if (ucsi->version >= UCSI_VERSION_1_1 &&
+		    UCSI_CONCAP(con, SWAP_TO_DFP_V1_1))
+			cap->data = TYPEC_PORT_DRD;
+	}
 
 	if (UCSI_CONCAP(con, PROVIDER) && UCSI_CONCAP(con, CONSUMER))
 		cap->type = TYPEC_PORT_DRP;
@@ -2024,6 +2031,7 @@ static void ucsi_unregister_port(struct ucsi_connector *con)
 
 	if (con->wq) {
 		mutex_lock(&con->lock);
+		clear_bit(UCSI_CONSTAT_CONNECTED.offset, con->status);
 		ucsi_unregister_partner(con);
 		/*
 		 * queue delayed items immediately so they can execute
@@ -2351,7 +2359,7 @@ bool ucsi_con_mutex_lock(struct ucsi_connector *con)
 
 	while (connected && !mutex_locked) {
 		mutex_locked = mutex_trylock(&con->lock) != 0;
-		connected = UCSI_CONSTAT(con, CONNECTED);
+		connected = test_bit(UCSI_CONSTAT_CONNECTED.offset, con->status);
 		if (connected && !mutex_locked)
 			msleep(20);
 	}

@@ -171,6 +171,11 @@ impl<T: Driver> Adapter<T> {
         })
     }
 
+    extern "C" fn remove_callback(sdev: *mut bindings::serdev_device) {
+        // SAFETY: `sdev` is guaranteed to be a valid pointer to `serdev_device`.
+        unsafe { bindings::serdev_device_pause_rx(sdev) };
+    }
+
     extern "C" fn receive_buf_callback(
         sdev: *mut bindings::serdev_device,
         buf: *const u8,

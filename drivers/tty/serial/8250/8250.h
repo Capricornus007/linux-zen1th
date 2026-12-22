@@ -69,9 +69,11 @@ struct serial8250_config {
 	unsigned short	fifo_size;
 	unsigned short	tx_loadsz;
 	unsigned char	fcr;
-	unsigned char	rxtrig_bytes[UART_FCR_R_TRIG_MAX_STATE];
+	u16		rxtrig_bytes[UART_FCR_R_TRIG_MAX_STATE];
 	unsigned int	flags;
 };
+
+int serial8250_bytes_to_fcr(const u16 *rxtrig_bytes, u16 bytes);
 
 enum uart_port_type {
 	/* Internal 8250 only */

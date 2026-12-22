@@ -131,7 +131,7 @@ out:
 	return err;
 }
 
-static struct machine *__machine__new_host(struct perf_env *host_env, bool kernel_maps)
+static struct machine *__machine__new_host(bool kernel_maps)
 {
 	struct machine *machine = malloc(sizeof(*machine));
 
@@ -147,13 +147,13 @@ static struct machine *__machine__new_host(struct perf_env *host_env, bool kerne
 		machine__delete(machine);
 		return NULL;
 	}
-	machine->env = host_env;
+	machine->env = host_env();
 	return machine;
 }
 
-struct machine *machine__new_host(struct perf_env *host_env)
+struct machine *machine__new_host(void)
 {
-	return __machine__new_host(host_env, /*kernel_maps=*/true);
+	return __machine__new_host(/*kernel_maps=*/true);
 }
 
 static int mmap_handler(const struct perf_tool *tool __maybe_unused,
@@ -173,9 +173,9 @@ static int machine__init_live(struct machine *machine, pid_t pid)
 						  mmap_handler, machine, true);
 }
 
-struct machine *machine__new_live(struct perf_env *host_env, bool kernel_maps, pid_t pid)
+struct machine *machine__new_live(bool kernel_maps, pid_t pid)
 {
-	struct machine *machine = __machine__new_host(host_env, kernel_maps);
+	struct machine *machine = __machine__new_host(kernel_maps);
 
 	if (!machine)
 		return NULL;
@@ -187,9 +187,9 @@ struct machine *machine__new_live(struct perf_env *host_env, bool kernel_maps, p
 	return machine;
 }
 
-struct machine *machine__new_kallsyms(struct perf_env *host_env)
+struct machine *machine__new_kallsyms(void)
 {
-	struct machine *machine = machine__new_host(host_env);
+	struct machine *machine = machine__new_host();
 	/*
 	 * FIXME:
 	 * 1) We should switch to machine__load_kallsyms(), i.e. not explicitly
@@ -3019,9 +3019,8 @@ check_calls:
 			continue;
 #endif
 		ip = chain->ips[j];
-		if (ip < PERF_CONTEXT_MAX)
-                       ++nr_entries;
-		else if (callchain_param.order != ORDER_CALLEE) {
+		if (ip >= PERF_CONTEXT_MAX &&
+		    callchain_param.order != ORDER_CALLEE) {
 			err = find_prev_cpumode(chain, thread, cursor, parent,
 						root_al, &cpumode, j, symbols);
 			if (err)
@@ -3054,6 +3053,8 @@ check_calls:
 						false, NULL, NULL, 0, symbols);
 				if (err)
 					return (err < 0) ? err : 0;
+				if (++nr_entries >= max_stack)
+					break;
 			}
 		}
 
@@ -3063,6 +3064,9 @@ check_calls:
 
 		if (err)
 			return (err < 0) ? err : 0;
+
+		if (ip < PERF_CONTEXT_MAX)
+			++nr_entries;
 	}
 
 	return 0;

@@ -281,13 +281,11 @@ struct btf_loc_param_opts {
 	size_t sz;
 	/* name of the ELF section the BTF_LOC_PARAM_ADDR address is relative to */
 	const char *name;
-	/* combination of enum btf_loc_param_flags values */
-	__u32 flags;
 	size_t:0;
 };
-#define btf_loc_param_opts__last_field flags
+#define btf_loc_param_opts__last_field name
 
-LIBBPF_API int btf__add_loc_param_opts(struct btf *btf, __u32 size,
+LIBBPF_API int btf__add_loc_param_opts(struct btf *btf, __u32 size, __u32 flags,
 				       const struct btf_loc_param_opts *opts);
 
 LIBBPF_API int btf__add_loc_param_value(struct btf *btf, __u32 value);
@@ -307,9 +305,15 @@ struct btf_dedup_opts {
 	struct btf_ext *btf_ext;
 	/* force hash collisions (used for testing) */
 	bool force_collisions;
+	/*
+	 * merge FUNCs of split BTF into identical FUNCs of base BTF; by
+	 * default split BTF keeps its own FUNCs, as they describe other
+	 * functions than those of base BTF
+	 */
+	bool merge_base_funcs;
 	size_t :0;
 };
-#define btf_dedup_opts__last_field force_collisions
+#define btf_dedup_opts__last_field merge_base_funcs
 
 LIBBPF_API int btf__dedup(struct btf *btf, const struct btf_dedup_opts *opts);
 
