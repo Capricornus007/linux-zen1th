@@ -125,8 +125,9 @@ done
 echo "PCSPKR 相關 .config："; grep -E 'PCSPKR|SND_PCSP' .config || true
 grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 znver3 映射"
 
-log "編譯核心（LLVM=1 clang + lld + LTO=$LTO + KCFLAGS=-O3）"
-make -j"$JOBS" LLVM=1 KCFLAGS=-O3
+log "編譯核心（LLVM=1 clang + lld + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules，避免連結時還並行編譯）"
+make -j"$JOBS" LLVM=1 KCFLAGS=-O3 vmlinux
+make -j"$JOBS" LLVM=1 KCFLAGS=-O3 modules
 
 log "產物自檢（ZFS 內建符號）"
 grep -q ' zfs_init$' System.map || fail "System.map 找不到 zfs_init（ZFS 沒編進核心）"

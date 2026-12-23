@@ -86,7 +86,9 @@ pacman 分支的 `pkgver()` 同樣由核心 release 推導（`7.4.0.xanmod2.next
 - FullLTO 吃記憶體與時間，比 ThinLTO 久很多；2026-12-23 實測 GitHub 16GB runner 兩次 OOM（Error 137：
   run 51247569894 在 `LD vmlinux.o`、run 51256195850 在 `LD [M] amdgpu.o`）。
   第二次雖已加 `--lto-partitions=16`，但 workflow 的 swap 步驟看到 runner 自帶 3GB zram swap 就跳過，
-  沒有真的加 swap。現已改為「總 swap < 32GB 就建立 swap file（32G→16G→8G）」並加回 `--privileged`。
+  沒有真的加 swap。現已改為「總 swap < 32GB 就依可用空間建立 swap file（優先 /mnt，至少留 6GB
+  給建置，上限 32GB）」並加回 `--privileged`；建置改成先 `make vmlinux` 再 `make modules`，
+  避免 FullLTO 連結時其他編譯同時吃記憶體。
   CI 預設仍 ThinLTO，workflow 的 `lto` 輸入可選 `full`／`thin`／`thin-dist`／`none`。
 - BORE/zen/xanmod 合併區（kernel/sched、Kconfig、mm/）有衝突風險：merge-bot 會紅，
   修復＝在整合分支上手動解一次。

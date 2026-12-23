@@ -72,32 +72,52 @@ jobs:
       - name: 增加 swap（FullLTO 連結避免 16GB runner OOM）
         if: steps.check.outputs.skip != 'true'
         run: |
-          set -euo pipefail
-          # 注意：runner 預設自带 3GB zram swap（/dev/zram0），不能「有 swap 就跳過」——
-          # run 51256195850 就是這樣只多了 3GB swap，結果在 LD [M] amdgpu.o 被 OOM 殺（Error 137）。
-          # 目標：總 swap 至少 32GB；安裝 pacman 套件后先清快取再建立 swap file。
+          set -uo pipefail
+          # runner 預設自帶 3GB zram swap（/dev/zram0），不能「有 swap 就跳過」——
+          # run 51256195850 就是這樣只多了 3GB swap，結果在 LD [M] amdgpu.o 被 OOM 殺（Error 137）；
+          # run 51284900067 雖然重新加了 32G→16G→8G 嘗試，但沒有檢查可用空間，也看不到結果，
+          # 73 分鐘後 runner lost communication（推測記憶體／磁碟壓力）。
+          # 這次：印清楚 df／swap，優先放 /mnt（各 runner 的 ephemeral disk），至少保留 6GB 給建置。
+          echo "== before =="
+          free -h || true
+          swapon --show || true
+          df -h / /mnt /__w 2>/dev/null || df -h || true
           cur_kb=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)
-          echo "目前 swap：$((cur_kb/1024)) MiB"
-          if [ "$cur_kb" -ge 33554432 ]; then
-            swapon --show; free -h; exit 0
+          target_kb=$((32*1024*1024))
+          echo "SwapTotal=${cur_kb} kB / target=${target_kb} kB"
+          if [ "$cur_kb" -ge "$target_kb" ]; then
+            echo "swap 已足夠，不另外建立"
+            exit 0
           fi
           pacman -Scc --noconfirm >/dev/null 2>&1 || true
-          df -h / || true
-          for sz in 32G 16G 8G; do
-            for f in /__w/swapfile /home/swapfile /swapfile; do
-              dir=$(dirname "$f")
-              [ -d "$dir" ] || continue
-              if fallocate -l "$sz" "$f" 2>/dev/null && chmod 600 "$f" \
-                 && mkswap "$f" >/dev/null 2>&1 && swapon "$f" 2>/dev/null; then
-                echo "swap 已啟用：$f（$sz）"
-                swapon --show; free -h
-                exit 0
-              fi
-              rm -f "$f"
-            done
+          made=0
+          for dir in /mnt /__w /home /; do
+            [ -d "$dir" ] || continue
+            avail_kb=$(df -Pk "$dir" | awk 'NR==2{print $4}')
+            avail_gb=$(( avail_kb / 1048576 ))
+            max_gb=$(( avail_gb - 6 ))
+            [ "$max_gb" -gt 32 ] && max_gb=32
+            echo "$dir：可用 ${avail_gb} GiB → 可拿 ${max_gb} GiB 做 swap（保留 6 GiB）"
+            [ "$max_gb" -ge 4 ] || continue
+            f="$dir/swapfile"
+            echo "嘗試：fallocate -l ${max_gb}G $f"
+            if fallocate -l "${max_gb}G" "$f" 2>/dev/null && chmod 600 "$f" \
+               && mkswap "$f" >/dev/null 2>&1 && swapon "$f" 2>/dev/null; then
+              echo "swap 已啟用：$f（${max_gb}G）"
+              made=1
+              break
+            fi
+            echo "失敗，清理 $f"
+            rm -f "$f"
           done
-          echo "::warning::無法建立額外 swap file（磁碟不足或 swapon 不允許），繼續編譯"
-          free -h
+          echo 100 > /proc/sys/vm/swappiness 2>/dev/null || true
+          echo "== after =="
+          swapon --show || true
+          free -h || true
+          df -h / /mnt 2>/dev/null || df -h || true
+          if [ "$made" = 0 ]; then
+            echo "::warning::無法建立額外 swap file（磁碟不足或 swapon 不允許），繼續編譯"
+          fi
       - name: 取 master（建置腳本/config）與 zen1th 快照
         if: steps.check.outputs.skip != 'true'
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
