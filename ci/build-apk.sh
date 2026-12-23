@@ -40,6 +40,9 @@ while IFS= read -r line; do
 done < "$META/config/keep.fragment"
 scripts/config -d X86_NATIVE_CPU -d MZEN4 -e MZEN3
 scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
+# PCSPKR_PLATFORM 的 Kconfig 提示藏在 EXPERT 下（init/Kconfig），不開 EXPERT 時
+# olddefconfig 會用 default y 把我們 -d 掉的 PCSPKR_PLATFORM 又開回來（run 51245770179 實錘）。
+scripts/config -e EXPERT
 case "$LTO" in
   full)      scripts/config -e LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
   thin)      scripts/config -e LTO_CLANG_THIN     -d LTO_CLANG_FULL -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
