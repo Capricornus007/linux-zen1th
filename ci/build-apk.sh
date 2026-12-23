@@ -27,6 +27,26 @@ log "zen1th 快照 $(git rev-parse HEAD)"
 # 核心 release 固定是 <kernelrelease>-zen1th，不再附提交哈希（使用者 2026-12-23 要求）
 echo "${LOCALVERSION}" > localversion.20-pkgname
 
+# 核心 7.4 把 GPIOLIB_LEGACY 的提示藏在 COMPILE_TEST 下（drivers/gpio/Kconfig：
+# bool "Legacy GPIO interfaces" if COMPILE_TEST）。localmodconfig 精簡後已沒有驅動
+# select 它（舊 .config 是靠 VIDEO_EM28XX／DVB_CXD2820R select 進來的），
+# olddefconfig 就會把它砍回 n，NVIDIA 核心模組（nv-gpio.c）便編不過。
+# 讓這個選項可設定，keep.fragment 的 CONFIG_GPIOLIB_LEGACY=y 才會生效。
+log "drivers/gpio/Kconfig：讓 GPIOLIB_LEGACY 可設定（原提示藏在 COMPILE_TEST 下）"
+python3 - "$KSRC/drivers/gpio/Kconfig" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = '\tbool "Legacy GPIO interfaces" if COMPILE_TEST\n'
+new = '\tbool "Legacy GPIO interfaces"\n'
+if old in s:
+    p.write_text(s.replace(old, new, 1))
+elif new not in s:
+    raise SystemExit("找不到 Legacy GPIO interfaces 提示行")
+PY
+grep -q '^	bool "Legacy GPIO interfaces"$' drivers/gpio/Kconfig \
+  || fail "drivers/gpio/Kconfig 的 GPIOLIB_LEGACY 提示修改失敗"
+
 log "config：baseconfig + localmodconfig + keep.fragment + znver3 + LTO=$LTO"
 cp "$META/config/zen1th-x86_64.baseconfig" .config
 make LLVM=1 LSMOD="$META/ci/lsmod.list" localmodconfig
