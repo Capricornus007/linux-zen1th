@@ -1,8 +1,8 @@
 # linux-zen1th
 
 自用的最尖端內核：**linux-next 尖端 ⊕ BORE(CachyOS) ⊕ zen-kernel ⊕ xanmod ⊕ lily(archlinuxcn) ⊕ cjktty**，
-編譯工具鏈 **clang + lld + LTO（`LLVM=1`）**（可用 `ZEN1TH_LTO=full|thin|thin-dist|none` 選擇，CI 預設 ThinLTO；
-FullLTO 已在 GitHub 免費 16GB runner 搭配 32GB swap file 建置成功，數字見下方「已知代價」）；
+編譯工具鏈 **clang + lld + LTO（`LLVM=1`）**（全部 FullLTO：`ZEN1TH_LTO` 只接受 `full`，
+已在 GitHub 免費 16GB runner 搭配 32GB swap file 建置成功，數字見下方「已知代價」）；
 編譯目標 **znver3**（本機 xiaoxin：Ryzen 5 5600U／Zen 3），模組按本機硬件精簡（localmodconfig + keep.fragment）。
 CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，編出來的內核在本機可能直接非法指令。
 主控台字型：**CJK = cjktty 的 Unifont**（16x16／32x32），**英數＝Spleen 2.3.0**
@@ -11,7 +11,10 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
 不再是獨立的 spl.ko／zfs.ko 模組套件）。
 **PC 喇叭 `pcspkr` 徹底停用**（`CONFIG_PCSPKR_PLATFORM`／`CONFIG_INPUT_PCSPKR`／`CONFIG_SND_PCSP` 全關，
 模組若出現在產物就讓建置紅）。
-本機硬件補回在 `config/keep.fragment`：`CONFIG_DRM_NOUVEAU=m`（NVIDIA MX450）、
+**SELinux／AppArmor 停用**（`CONFIG_SECURITY_SELINUX`／`CONFIG_SECURITY_APPARMOR` 全關）。
+**不用 nouveau**（`CONFIG_DRM_NOUVEAU` 全關；NVIDIA MX450 改用 NVIDIA 官方驅動，
+見下方「已知代價」）。
+本機硬件補回在 `config/keep.fragment`：
 `CONFIG_NLS_ISO8859_1=m`（/boot/efi 的 vfat 掛載用 iocharset=iso8859-1）、`CONFIG_NLS_UTF8=m`、
 `CONFIG_VLAN_8021Q=m`（含 GVRP／MVRP／GARP／MRP／STP／LLC）、`CONFIG_MXM_WMI=m`、
 `CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m`。
@@ -33,8 +36,8 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
 | 檔案 | 用途 |
 |---|---|
 | `config/zen1th-x86_64.baseconfig` | 底 config |
-| `config/keep.fragment` | localmodconfig 裁剪後強制補回的硬需求（NVME=y／EXT4=y／vfat／BTF／dae 16 項／RTL8852AE／停用 PCSPKR…） |
-| `ci/lsmod.list` | 本機 `lsmod` 實錄，給 localmodconfig 當白名單 |
+| `config/keep.fragment` | localmodconfig 裁剪後強制補回的硬需求（NVME=y／EXT4=y／vfat／BTF／dae 16 項／RTL8852AE／停用 PCSPKR／停用 nouveau／停用 SELinux／AppArmor…） |
+| `ci/lsmod.list` | 本機 `lsmod` 實錄（2026-12-23 在 xiaoxin 重新採集，排除 nouveau／zfs／spl），給 localmodconfig 當白名單 |
 | `ci/build-apk.sh` | 建置核心（clang + lld + LTO + znver3 + Spleen 自檢 + ZFS copy-builtin）並 staging |
 | `ci/pack-apk.sh` | 用 `apk mkpkg`／`apk mkndx` 打包簽章並建立 `Packages.adb`（`linux-zen1th`／`-modules`／`-headers` 三個套件） |
 | `ci/apk-version.py` | 把核心版本轉成合法 apk 版本字串 |
@@ -71,15 +74,17 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
 
 ## 版本
 
-核心 release＝`核心版本 + localversion` 串接 `-zen1th.g<快照sha>`，例如
-`7.4.0-xanmod2-next-20261221-zen1th.g89e22e01706e`（與 `localversion*`、`localversion-next` 一致）。
-pacman 套件 pkgver 把 `-` 換成 `.` 與之對應；apk 版本語法只允許
-`digit{.digit}{letter}{_suffix}` 等有限格式（見 `src/version.c`），
-所以 apk 版本取 `7.4.0.<next日期>.<快照提交時間>.<sha十進位>-r1`
-（rc 核心為 `7.4.0.<日期>.<時間>.<sha十進位>_rcN-rN`；不用 apk 的 `~hash` 是因為
+核心 release 固定是 `核心版本 + localversion + localversion-next + localversion.20-pkgname`，
+**不再附提交哈希**（使用者 2026-12-23 要求），例如
+`7.4.0-xanmod2-next-20261221-zen1th`（`localversion`=`-xanmod2`、
+`localversion-next`=`-next-20261221`、`localversion.20-pkgname`=`-zen1th`）。
+apk 版本語法只允許 `digit{.digit}{letter}{_suffix}` 等有限格式（見 `src/version.c`），
+所以 apk 版本取 `7.4.0.20261221-r1`（核心數字版本＋上游 next 日期＋`-r修訂號`；
+rc 核心為 `7.4.0.20261218_rc7-r1`；不用 apk 的 `~hash` 是因為
 GitHub release asset 名稱會把 `~` 換成 `.`），由 `ci/apk-version.py` 生成並在打包時驗證。
+同一快照重建時可用 `workflow_dispatch` 的 `apk_rev` 輸入把修訂號改大（預設 1）。
 
-pacman 分支的 `pkgver()` 同樣由核心 release 推導（`7.4.0.xanmod2.next.20261221.zen1th.g<sha>`），
+pacman 分支的 `pkgver()` 同樣由核心 release 推導，
 `prepare()` 會寫入 `localversion.20-pkgname` 並自檢 `pkgver` 與 `make kernelrelease` 一致。
 
 ## 已知代價（誠實記錄）
@@ -94,10 +99,12 @@ pacman 分支的 `pkgver()` 同樣由核心 release 推導（`7.4.0.xanmod2.next
     產物 `linux-zen1th-…-r1.apk` 24,124,167 bytes／`-modules` 21,343,553 bytes／`-headers` 17,197,003 bytes。
     前一次 run 51300319416 其實已編完 FullLTO 的 vmlinux 與 modules，只因為分段後漏掉 `bzImage` 目標而失敗，
     已在 commit 0633ba7ee 補上。
-  - CI 預設仍 ThinLTO，workflow 的 `lto` 輸入可選 `full`／`thin`／`thin-dist`／`none`。
+  - 全部使用 FullLTO（`ZEN1TH_LTO` 只接受 `full`），workflow 的 `lto` 輸入也只有 `full`。
 - 用 `linux-zen1th-headers` 編譯外部模組時，內附的 `tools/objtool/objtool` 是在 Arch CI 容器編的，
   動態相依 `libxxhash.so.0`（以及 libelf／libsframe／libz／libzstd）；xiaoxin 已從源碼（xxHash 0.8.4，
   `-O3 -march=znver3`）編好 `libxxhash-0.8.4-r0.apk` 安裝在 `/usr/lib/libxxhash.so.0`。
+- NVIDIA MX450 的官方驅動（open-gpu-kernel-modules）不在核心樹內，需另外編譯成外部模組並安裝
+  NVIDIA 使用者空間函式庫；核心已停用 nouveau。
 - BORE/zen/xanmod 合併區（kernel/sched、Kconfig、mm/）有衝突風險：merge-bot 會紅，
   修復＝在整合分支上手動解一次。
 - OpenZFS 跟 master 最新：API 漂移時 `ci/zfs/` 四個補丁可能要更新，建置會紅提醒。

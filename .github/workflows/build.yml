@@ -5,10 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       lto:
-        description: 'LTO mode'
+        description: 'LTO mode（使用者要求全部 FullLTO）'
         type: choice
-        options: [full, thin, thin-dist, none]
-        default: thin
+        options: [full]
+        default: full
       apk_rev:
         description: 'apk 套件修訂號（同一快照重建時改大，例如 2；留空＝1）'
         type: string
@@ -62,12 +62,32 @@ jobs:
             -H "Authorization: Bearer ${GITHUB_TOKEN}" \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/zen1th-apk-repo" \
             | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["name"] for a in d.get("assets",[]) if a["name"].startswith("linux-zen1th-") and "-modules-" not in a["name"] and "-headers-" not in a["name"] and a["name"].endswith(".apk")), ""))' 2>/dev/null || true)
-          head_sha=$(git ls-remote "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-                       refs/heads/zen1th 2>/dev/null | awk '{print substr($1,1,12)}' || true)
-          sha_dec=""
-          [ -n "$head_sha" ] && sha_dec=$(printf '%d' "0x${head_sha}" 2>/dev/null || true)
-          echo "远端包: ${remote:-无} / 本轮快照 sha: ${head_sha:-无}（十進位 ${sha_dec:-无}）"
-          if [ -n "$remote" ] && [ -n "$sha_dec" ] && [[ "$remote" == *".${sha_dec}"* ]]; then
+          rm -rf /tmp/zen1th-check
+          git clone -q --depth 1 --branch zen1th \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /tmp/zen1th-check
+          want=$(python3 -c '
+import pathlib, re, sys
+root = pathlib.Path("/tmp/zen1th-check")
+vals = {}
+for line in (root / "Makefile").read_text().splitlines():
+    m = re.match(r"^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)\s*=\s*(.*)$", line)
+    if m:
+        vals[m.group(1)] = m.group(2).strip()
+kv = vals.get("VERSION","") + "." + vals.get("PATCHLEVEL","") + "." + vals.get("SUBLEVEL","") + vals.get("EXTRAVERSION","")
+nv = (root / "localversion-next").read_text().strip() if (root / "localversion-next").exists() else ""
+m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)*)(?:-rc([0-9]+))?", kv)
+if not m:
+    sys.exit(1)
+base = m.group(1)
+suffix = "_rc" + m.group(2) if m.group(2) else ""
+d = re.search(r"-next-([0-9]{8})", nv)
+if d:
+    base += "." + d.group(1)
+print(base + suffix + "-r1")
+' 2>/dev/null || true)
+          rm -rf /tmp/zen1th-check
+          echo "远端包: ${remote:-无} / 本轮期望: linux-zen1th-${want:-?}.apk"
+          if [ -n "$remote" ] && [ -n "$want" ] && [ "$remote" = "linux-zen1th-${want}.apk" ]; then
             echo "版本未变，跳过本轮定时构建"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -156,7 +176,7 @@ jobs:
       - name: 建置核心並打包 apk（clang + lld + LTO + ZFS 內建）
         if: steps.check.outputs.skip != 'true'
         env:
-          ZEN1TH_LTO: ${{ inputs.lto || 'thin' }}
+          ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
           APK_REV: ${{ inputs.apk_rev }}
         run: |
           set -euo pipefail
@@ -168,7 +188,7 @@ jobs:
       - name: 產物自檢（收口：壞包就紅，不發假包）
         if: steps.check.outputs.skip != 'true'
         env:
-          ZEN1TH_LTO: ${{ inputs.lto || 'thin' }}
+          ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
         run: |
           set -euo pipefail
           . /home/builder-apk-stage/info.txt
@@ -178,22 +198,21 @@ jobs:
           for opt in CONFIG_CC_IS_CLANG=y CONFIG_LD_IS_LLD=y CONFIG_LTO=y \
                      CONFIG_MZEN3=y CONFIG_SCHED_BORE=y CONFIG_ZFS=y \
                      CONFIG_FONT_CJK_16x16=y CONFIG_FONT_CJK_32x32=y \
-                     CONFIG_DRM_NOUVEAU=m CONFIG_NLS_ISO8859_1=m CONFIG_NLS_UTF8=m \
+                     CONFIG_NLS_ISO8859_1=m CONFIG_NLS_UTF8=m \
                      CONFIG_VLAN_8021Q=m CONFIG_GARP=m CONFIG_MRP=m CONFIG_STP=m CONFIG_LLC=m \
                      CONFIG_MXM_WMI=m CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m; do
             grep -qxF "$opt" "$cfg" || { echo "包內 config 缺：$opt"; exit 1; }
           done
-          # PCSPKR 相關必須全部停用（依賴被關時該行可能整個不存在，故查沒有 =y/=m）
-          for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP; do
+          # PCSPKR 相關、nouveau、SELinux／AppArmor 必須全部停用
+          # （依賴被關時該行可能整個不存在，故查沒有 =y/=m）
+          for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
             if grep -qE "^CONFIG_${o}=" "$cfg"; then echo "包內 config 應停用：CONFIG_${o}"; exit 1; fi
           done
           case "${ZEN1TH_LTO:-full}" in
-            full)      ltoopt=CONFIG_LTO_CLANG_FULL=y;;
-            thin)      ltoopt=CONFIG_LTO_CLANG_THIN=y;;
-            thin-dist) ltoopt=CONFIG_LTO_CLANG_THIN_DIST=y;;
-            none)      ltoopt=CONFIG_LTO_NONE=y;;
+            full) ltoopt=CONFIG_LTO_CLANG_FULL=y;;
+            *) echo "ZEN1TH_LTO 只允許 full（收到：${ZEN1TH_LTO}）"; exit 1;;
           esac
-          grep -qxF "$ltoopt" "$cfg" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-thin}）"; exit 1; }
+          grep -qxF "$ltoopt" "$cfg" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-full}）"; exit 1; }
           grep -q ' zfs_init$' "/home/builder-apk-stage/img/boot/System.map-$KERNEL_RELEASE" \
             || { echo "System.map 找不到 zfs_init（ZFS 沒編進核心）"; exit 1; }
           if [ -n "$(find /home/builder-apk-stage/mods \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit)" ]; then

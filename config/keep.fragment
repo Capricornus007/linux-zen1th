@@ -71,12 +71,13 @@ CONFIG_DRM_PANIC_FOREGROUND_COLOR=0xffffff
 CONFIG_DRM_PANIC_BACKGROUND_COLOR=0x8a5990
 CONFIG_DRM_PANIC_SCREEN_QR_CODE=y
 # --- 2026-12-23 補回：localmodconfig 依 ci/lsmod.list 裁剪後，本機硬件／功能必需的選項 ---
-# 獨立顯卡 NVIDIA MX450（TU117）：nouveau 開源驅動（選項會自動 select DRM_GPUVM 等）
-CONFIG_DRM_NOUVEAU=m
+# 獨立顯卡 NVIDIA MX450（TU117）：使用者指定用 NVIDIA 官方驅動（open-gpu-kernel-modules），
+# 不用 nouveau（與 systemd／SELinux 同樣「見到即刪」）
+# CONFIG_DRM_NOUVEAU is not set
 # /boot/efi（ESP）是 vfat，/etc/fstab 掛載參數是 iocharset=iso8859-1；缺了 ESP 掛不起來
 CONFIG_NLS_ISO8859_1=m
 CONFIG_NLS_UTF8=m
-# VLAN（802.1Q／802.1ad）與其支撐常式（GVRP→GARP→STP→LLC、MVRP→MRP）
+# VLAN（802.1Q）與其支撐常式（GVRP→GARP→STP→LLC、MVRP→MRP）
 CONFIG_VLAN_8021Q=m
 CONFIG_VLAN_8021Q_GVRP=y
 CONFIG_VLAN_8021Q_MVRP=y
@@ -84,10 +85,13 @@ CONFIG_GARP=m
 CONFIG_MRP=m
 CONFIG_STP=m
 CONFIG_LLC=m
-# 筆電 WMI：MXM 獨立顯卡切換、Lenovo／XiaoXin 熱鍵與 LED
+# 筆電 WMI：MXM 獨立顯卡、Lenovo／XiaoXin 熱鍵與 LED
 CONFIG_MXM_WMI=m
 CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m
 # --- 不要 PC 喇叭（2026-12-23 使用者要求刪 pcspkr）---
 # CONFIG_PCSPKR_PLATFORM is not set
 # CONFIG_INPUT_PCSPKR is not set
 # CONFIG_SND_PCSP is not set
+# --- 不要 SELinux／AppArmor（2026-12-23 使用者要求徹底關掉）---
+# CONFIG_SECURITY_SELINUX is not set
+# CONFIG_SECURITY_APPARMOR is not set

@@ -16,7 +16,7 @@ KSRC=${2:?kernel-src}
 ZFSRC=${3:?zfs-src}
 STAGE=${4:?stage-root}
 JOBS=${JOBS:-$(nproc)}
-LTO=${ZEN1TH_LTO:-thin}
+LTO=${ZEN1TH_LTO:-full}
 LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
 
 log() { echo "=== [$(date -u +%H:%M:%S)] $* ==="; }
@@ -24,9 +24,8 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 
 cd "$KSRC"
 log "zen1th 快照 $(git rev-parse HEAD)"
-SHORT=$(git rev-parse --short=12 HEAD)
-# 核心 release 與 pacman 分支同源（localversion.20-pkgname 加上 -zen1th.g<sha>）
-echo "${LOCALVERSION}.g${SHORT}" > localversion.20-pkgname
+# 核心 release 固定是 <kernelrelease>-zen1th，不再附提交哈希（使用者 2026-12-23 要求）
+echo "${LOCALVERSION}" > localversion.20-pkgname
 
 log "config：baseconfig + localmodconfig + keep.fragment + znver3 + LTO=$LTO"
 cp "$META/config/zen1th-x86_64.baseconfig" .config
@@ -45,10 +44,7 @@ scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
 scripts/config -e EXPERT
 case "$LTO" in
   full)      scripts/config -e LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
-  thin)      scripts/config -e LTO_CLANG_THIN     -d LTO_CLANG_FULL -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
-  thin-dist) scripts/config -e LTO_CLANG_THIN_DIST -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_NONE;;
-  none)      scripts/config -e LTO_NONE          -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST;;
-  *) fail "ZEN1TH_LTO 只能是 full|thin|thin-dist|none（收到：$LTO）";;
+  *) fail "ZEN1TH_LTO 只允許 full（使用者要求全部 FullLTO；收到：$LTO）";;
 esac
 scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
 make LLVM=1 olddefconfig
@@ -104,25 +100,25 @@ for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS
          CONFIG_USB_NET_CDC_NCM=m CONFIG_USB_NET_CDC_MBIM=m CONFIG_USB_NET_RNDIS_HOST=m \
          'CONFIG_DEFAULT_TCP_CONG="bbr"' CONFIG_FONT_CJK_16x16=y CONFIG_FONT_CJK_32x32=y \
          CONFIG_ZFS=y \
-         CONFIG_DRM_NOUVEAU=m CONFIG_NLS_ISO8859_1=m CONFIG_NLS_UTF8=m \
+         CONFIG_NLS_ISO8859_1=m CONFIG_NLS_UTF8=m \
          CONFIG_VLAN_8021Q=m CONFIG_GARP=m CONFIG_MRP=m CONFIG_STP=m CONFIG_LLC=m \
          CONFIG_MXM_WMI=m CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m; do
   check_cfg "$o"
 done
 case "$LTO" in
-  full)      check_cfg CONFIG_LTO_CLANG_FULL=y;;
-  thin)      check_cfg CONFIG_LTO_CLANG_THIN=y;;
-  thin-dist) check_cfg CONFIG_LTO_CLANG_THIN_DIST=y;;
-  none)      check_cfg CONFIG_LTO_NONE=y;;
+  full) check_cfg CONFIG_LTO_CLANG_FULL=y;;
 esac
 # 停用的選項在 .config 可能整行不出現（依賴被關時 Kconfig 可能省略），
 # 所以檢查「沒有 CONFIG_X=y/m」而不是硬找 not set 行。
-for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP; do
+for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
   if grep -qE "^CONFIG_${o}=" .config; then
     fail "config 自檢失敗：CONFIG_${o} 應停用"
   fi
 done
 echo "PCSPKR 相關 .config："; grep -E 'PCSPKR|SND_PCSP' .config || true
+for o in DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
+  grep -E "^(# )?CONFIG_${o}( |=" .config || echo "CONFIG_${o}：未設定"
+done
 grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 znver3 映射"
 
 log "編譯核心（LLVM=1 clang + lld + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules 再 bzImage，避免連結時還並行編譯）"
@@ -168,11 +164,9 @@ fi
 [ -s "$HDR/Module.symvers" ] || fail "headers 缺 Module.symvers"
 [ -L "$STAGE/hdr/lib/modules/$KREL/build" ] || fail "headers 缺 build 符號連結"
 
-# apk 版本：kernelversion + next 日期 + 快照提交時間 + sha 十進位
-# （apk 語法不允許 '-' 與任意字串，GitHub release asset 不允許 '~'）
-CTIME=$(git show -s --format=%ct HEAD)
-APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "$SHORT" "${APK_REV:-1}" "$CTIME")
+# apk 版本：kernelversion + next 日期 + 修訂號（不含提交哈希；apk 語法與 GitHub asset 命名限制見 apk-version.py）
+APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "${APK_REV:-1}")
 echo "apk_version=$APK_VER"
-printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nSNAPSHOT_SHA=%s\nCOMMIT_TS=%s\nLTO=%s\n' \
-  "$KREL" "$KV" "$APK_VER" "$SHORT" "$CTIME" "$LTO" > "$STAGE/info.txt"
+printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nLTO=%s\n' \
+  "$KREL" "$KV" "$APK_VER" "$LTO" > "$STAGE/info.txt"
 log "建置完成：$KREL／apk $APK_VER"
