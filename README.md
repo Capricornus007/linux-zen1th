@@ -17,7 +17,7 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
 本機硬件補回在 `config/keep.fragment`：
 `CONFIG_NLS_ISO8859_1=m`（/boot/efi 的 vfat 掛載用 iocharset=iso8859-1）、`CONFIG_NLS_UTF8=m`、
 `CONFIG_VLAN_8021Q=m`（含 GVRP／MVRP／GARP／MRP／STP／LLC）、`CONFIG_MXM_WMI=m`、
-`CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m`。
+`CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m`、`CONFIG_GPIOLIB_LEGACY=y`（NVIDIA 核心模組的 legacy GPIO 呼叫用）。
 
 與 `Capricornus007/linux-cachyos-cjktty`（7.x stable、CachyOS 腳本式補丁）**互不相干、各自存在**：
 那位是 cachyos+cjktty，這裡是 next 全疊加棧。
@@ -103,8 +103,9 @@ pacman 分支的 `pkgver()` 同樣由核心 release 推導，
 - 用 `linux-zen1th-headers` 編譯外部模組時，內附的 `tools/objtool/objtool` 是在 Arch CI 容器編的，
   動態相依 `libxxhash.so.0`（以及 libelf／libsframe／libz／libzstd）；xiaoxin 已從源碼（xxHash 0.8.4，
   `-O3 -march=znver3`）編好 `libxxhash-0.8.4-r0.apk` 安裝在 `/usr/lib/libxxhash.so.0`。
-- NVIDIA MX450 的官方驅動（open-gpu-kernel-modules）不在核心樹內，需另外編譯成外部模組並安裝
-  NVIDIA 使用者空間函式庫；核心已停用 nouveau。
+- NVIDIA MX450 的官方驅動（620.85.02 閉源核心模組，來自 NVIDIA 官方 .run）不在核心樹內，需另外編譯成外部模組並安裝
+  NVIDIA 使用者空間函式庫；核心已停用 nouveau。核心 7.4 把 legacy GPIO API 移到 `CONFIG_GPIOLIB_LEGACY`，
+  已寫進 `config/keep.fragment`（不開的話 `nv-gpio.c` 會報 `gpio_get_value` 未宣告）。
 - BORE/zen/xanmod 合併區（kernel/sched、Kconfig、mm/）有衝突風險：merge-bot 會紅，
   修復＝在整合分支上手動解一次。
 - OpenZFS 跟 master 最新：API 漂移時 `ci/zfs/` 四個補丁可能要更新，建置會紅提醒。

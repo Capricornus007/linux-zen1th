@@ -200,7 +200,8 @@ jobs:
                      CONFIG_FONT_CJK_16x16=y CONFIG_FONT_CJK_32x32=y \
                      CONFIG_NLS_ISO8859_1=m CONFIG_NLS_UTF8=m \
                      CONFIG_VLAN_8021Q=m CONFIG_GARP=m CONFIG_MRP=m CONFIG_STP=m CONFIG_LLC=m \
-                     CONFIG_MXM_WMI=m CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m; do
+                     CONFIG_MXM_WMI=m CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m \
+                     CONFIG_GPIOLIB_LEGACY=y; do
             grep -qxF "$opt" "$cfg" || { echo "包內 config 缺：$opt"; exit 1; }
           done
           # PCSPKR 相關、nouveau、SELinux／AppArmor 必須全部停用

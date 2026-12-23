@@ -71,9 +71,12 @@ CONFIG_DRM_PANIC_FOREGROUND_COLOR=0xffffff
 CONFIG_DRM_PANIC_BACKGROUND_COLOR=0x8a5990
 CONFIG_DRM_PANIC_SCREEN_QR_CODE=y
 # --- 2026-12-23 補回：localmodconfig 依 ci/lsmod.list 裁剪後，本機硬件／功能必需的選項 ---
-# 獨立顯卡 NVIDIA MX450（TU117）：使用者指定用 NVIDIA 官方驅動（open-gpu-kernel-modules），
+# 獨立顯卡 NVIDIA MX450（TU117）：使用者指定用 NVIDIA 官方驅動（620.85.02 閉源核心模組），
 # 不用 nouveau（與 systemd／SELinux 同樣「見到即刪」）
 # CONFIG_DRM_NOUVEAU is not set
+# NVIDIA 核心模組（nv-gpio.c）會呼叫 legacy GPIO API（gpio_get_value 等）；
+# 核心 7.4 把 legacy GPIO 移到 CONFIG_GPIOLIB_LEGACY 下，localmodconfig 會砍掉
+CONFIG_GPIOLIB_LEGACY=y
 # /boot/efi（ESP）是 vfat，/etc/fstab 掛載參數是 iocharset=iso8859-1；缺了 ESP 掛不起來
 CONFIG_NLS_ISO8859_1=m
 CONFIG_NLS_UTF8=m
