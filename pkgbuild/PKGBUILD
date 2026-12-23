@@ -91,6 +91,9 @@ prepare() {
   # 且 X86_NATIVE_CPU 變成 choice 成員後 scripts/config -d 壓不住 olddefconfig 的
   # choice 默認回選（run 45729943004 自檢實錘）。正路＝直接選 MZEN3。
   scripts/config -d X86_NATIVE_CPU -d MZEN4 -e MZEN3
+  # PCSPKR_PLATFORM 的 Kconfig 提示藏在 EXPERT 下（init/Kconfig），
+  # 不開 EXPERT 時 olddefconfig 會用 default y 把 -d 掉的 PCSPKR_PLATFORM 開回來。
+  scripts/config -e EXPERT
   # v2.25：套件線開 -O3，內核同步。官方 linux-next init/Kconfig 只有
   # CC_OPTIMIZE_FOR_PERFORMANCE(-O2) 與 CC_OPTIMIZE_FOR_SIZE(-Os)，
   # 沒有 CC_OPTIMIZE_FOR_PERFORMANCE_O3（那是 CachyOS/zen 補丁），
