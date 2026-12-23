@@ -2,7 +2,7 @@
 # linux-zen1th —— 一切去尖端：
 #   基座 = linux-next（torvalds next 尖端，merge-bot 每日合入；補丁全部已合入整合分支）
 #   ⊕ BORE（CachyOS sched 補丁）⊕ zen-kernel ⊕ xanmod ⊕ cjktty
-#   編譯工具鏈 = clang + lld + LTO（LLVM=1；預設 FullLTO，可用 ZEN1TH_LTO 選 thin／thin-dist／none）
+#   編譯工具鏈 = clang + lld + LTO（LLVM=1；全部 FullLTO，ZEN1TH_LTO 只接受 full）
 #   主控台字型：CJK = cjktty 的 Unifont（16x16／32x32），英數 = Spleen
 #                 （merge-bot 用 ci/fonts/merge-spleen.py 併入，prepare 再自檢）
 #   外加 ZFS 核心模組（OpenZFS master + Linux 7.4 適配補丁，獨立 split 套件）
@@ -40,13 +40,12 @@ _srcname=linux-zen1th
 
 pkgver() {
   cd "$srcdir/$_srcname"
-  # 版本統一：套件 pkgver ＝ 核心 release（KERNELVERSION＋localversion*）＋.g<快照sha>。
-  # pacman 的 pkgver 不允許 '-'，所以把核心 release 的 '-' 全換成 '.'；
-  # 例如 kernel release 7.4.0-xanmod2-next-20261221-zen1th.g89e22e01706e
-  #      → pkgver            7.4.0.xanmod2.next.20261221.zen1th.g89e22e01706e。
-  # prepare() 會把同一字串（差 '-'→'.'）寫進 localversion.20-pkgname 並回頭自檢。
-  # zen1th 是無上游歷史的快照分支（見 merge-bot.yml：整包推 next 史會 500），
-  # 版本不靠 git describe；快照 sha 確保同一天重建仍可遞增排序。
+  # 版本統一（2026-12-23 使用者要求）：核心版本與套件版本不得再出現提交哈希。
+  # 套件 pkgver ＝ 核心 release（KERNELVERSION＋localversion*），pacman 不接受 '-'，
+  # 所以把核心 release 的 '-' 全換成 '.'；例如
+  # kernel release 7.4.0-xanmod2-next-20261221-zen1th
+  # → pkgver     7.4.0.xanmod2.next.20261221.zen1th。
+  # prepare() 會把同一字串寫進 localversion.20-pkgname 並回頭自檢。
   local kv lv f rel
   kv=$(make -s kernelversion 2>/dev/null | tr -d '\n' || true)
   if [ -z "$kv" ]; then
@@ -57,7 +56,7 @@ pkgver() {
     case "$f" in localversion.*pkgname*) continue;; esac
     lv="$lv$(cat "$f")"
   done
-  lv="$lv${_localversion}.g$(git rev-parse --short=12 HEAD)"
+  lv="$lv${_localversion}"
   rel="${kv}${lv}"
   # 版本統一自檢：這裡算出的核心 release 必須等於 make kernelrelease
   # （makepkg 7 的執行順序是 prepare() → pkgver()，所以自檢放這裡，不能放 prepare）
@@ -70,8 +69,25 @@ pkgver() {
 prepare() {
   cd "$_srcname"
   echo "=== zen1th prepare @ $(git rev-parse --short HEAD) ==="
-  # 核心 release 與套件 pkgver 同源（只有 '-' vs '.' 的差異，pacman 限制）
-  echo "${_localversion}.g$(git rev-parse --short=12 HEAD)" > localversion.20-pkgname
+  # 核心 release 與套件 pkgver 同源（只有 '-' vs '.' 的差異）
+  echo "${_localversion}" > localversion.20-pkgname
+
+  # 核心 7.4 把 GPIOLIB_LEGACY 的提示藏在 COMPILE_TEST 下（drivers/gpio/Kconfig）。
+  # localmodconfig 精簡後已沒有驅動 select 它，olddefconfig 會把它砍回 n，
+  # NVIDIA 核心模組（nv-gpio.c）便編不過。與 ci/build-apk.sh 相同做法：讓它可設定。
+  python3 - drivers/gpio/Kconfig <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = '\tbool "Legacy GPIO interfaces" if COMPILE_TEST\n'
+new = '\tbool "Legacy GPIO interfaces"\n'
+if old in s:
+    p.write_text(s.replace(old, new, 1))
+elif new not in s:
+    raise SystemExit("找不到 Legacy GPIO interfaces 提示行")
+PY
+  grep -q '^	bool "Legacy GPIO interfaces"$' drivers/gpio/Kconfig \
+    || { echo "drivers/gpio/Kconfig 的 GPIOLIB_LEGACY 提示修改失敗"; exit 1; }
 
   echo "--- config：用戶機底 + localmodconfig 精簡 + KEEP 補回 + znver3 ---"
   cp config/zen1th-x86_64.baseconfig .config
@@ -102,15 +118,12 @@ prepare() {
   scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
   # 2026-12-22：改 clang + lld + LTO（LLVM=1）。7.4 上游只有 Clang LTO
   # （LTO_NONE／LTO_CLANG_FULL／LTO_CLANG_THIN／LTO_CLANG_THIN_DIST），沒有 GCC LTO。
-  # 預設 ThinLTO（ZEN1TH_LTO=thin；FullLTO 在 GitHub 16GB runner 會 OOM）；可用 full／thin-dist／none 切換。
-  local lto="${ZEN1TH_LTO:-thin}"
+  # 2026-12-23：完全拋棄 ThinLTO，只接受 FullLTO（使用者在 GitHub 16GB runner 已實測成功）。
+  local lto="${ZEN1TH_LTO:-full}"
   echo "--- LTO 模式：$lto ---"
   case "$lto" in
     full)      scripts/config -e LTO_CLANG_FULL    -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
-    thin)      scripts/config -e LTO_CLANG_THIN    -d LTO_CLANG_FULL -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
-    thin-dist) scripts/config -e LTO_CLANG_THIN_DIST -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_NONE;;
-    none)      scripts/config -e LTO_NONE         -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST;;
-    *) echo "ZEN1TH_LTO 只能是 full|thin|thin-dist|none（收到：$lto）"; exit 1;;
+    *) echo "ZEN1TH_LTO 只接受 full（使用者要求全部 FullLTO；收到：$lto）"; exit 1;;
   esac
   scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
   make LLVM=1 olddefconfig
@@ -138,9 +151,7 @@ prepare() {
   local ltoopt
   case "$lto" in
     full)      ltoopt=CONFIG_LTO_CLANG_FULL=y;;
-    thin)      ltoopt=CONFIG_LTO_CLANG_THIN=y;;
-    thin-dist) ltoopt=CONFIG_LTO_CLANG_THIN_DIST=y;;
-    none)      ltoopt=CONFIG_LTO_NONE=y;;
+    *) echo "ZEN1TH_LTO 只接受 full（收到：$lto）"; exit 1;;
   esac
   grep -qx "$ltoopt" .config || { echo "config 自檢失敗：$ltoopt"; exit 1; }
   # PC 喇叭（pcspkr）一律停用：使用者 2026-12-23 要求刪掉，不允許 olddefconfig 回選
