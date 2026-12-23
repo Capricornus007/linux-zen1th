@@ -18,7 +18,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: zen1th-build
+  group: zen1th-build-pacman
   # 定時觸發排队等前一輪跑完（內核編譯 150 分鐘 > 3 小時間隔時也不互相掐死）；
   # 手動/dispatch 則取代舊的。
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
