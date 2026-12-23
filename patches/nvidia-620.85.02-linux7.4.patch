@@ -1,0 +1,341 @@
+NVIDIA 620.85.02 Linux 7.4 相容補丁（套在 NVIDIA-Linux-x86_64-620.85.02/ 根目錄，patch -p1）
+1. nv-procfs-utils.h／nv-procfs.c／nv-caps.c：Linux 7.4 移除 struct proc_ops 的 proc_read/proc_write，
+   改為 proc_read_buf/proc_write_buf；read 用 seq_read_iter()+iov_iter_kvec()，write 改用核心緩衝區 memcpy，並設 proc_write_size。
+2. nvidia-drm-fence.c：Linux 7.4 dma_fence_init() 增加第 6 個參數 flags，傳 0。
+3. nv.c：Linux 7.4 移除 rdmsr(msr, lo, hi)，改用 rdmsrq() 後拆成低／高 32 位。
+4. GPIOLIB_LEGACY 依賴（config 層）另見 config/keep.fragment 與 ci/build-apk.sh（改 drivers/gpio/Kconfig 提示條件）。
+
+--- a/kernel/common/inc/nv-procfs-utils.h
++++ b/kernel/common/inc/nv-procfs-utils.h
+@@ -28,8 +28,51 @@
+ #ifdef CONFIG_PROC_FS
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#include <linux/uio.h>
+ 
+ /*
++ * Linux 7.4 的 struct proc_ops 沒有 proc_read/proc_write：procfs 改走
++ * proc_read_buf()／proc_write_buf()，其中 proc_read_buf() 給的是核心緩衝區。
++ * 舊的 seq_file 流程（proc_open 內 single_open）仍然可用，seq_read() 仍然存在，
++ * 但它把資料 copy_to_user，不能直接寫核心緩衝區；改用 seq_read_iter() +
++ * iov_iter_kvec()（ITER_DEST）。
++ */
++#if defined(NV_PROC_OPS_PRESENT)
++static inline ssize_t nv_seq_read_kbuf(
++    struct file *file,
++    char *buf,
++    size_t size,
++    loff_t *ppos
++)
++{
++    struct kvec iov = { .iov_base = buf, .iov_len = size };
++    struct kiocb kiocb;
++    struct iov_iter iter;
++    ssize_t ret;
++
++    /*
++     * init_sync_kiocb() 內部使用 GPL-only 的 __get_task_ioprio()（v5.20-rc1），
++     * 與 nvidia/nv.c 的 nv_s2idle_pm_configured() 相同做法。
++     */
++#if defined(NV_GET_TASK_IOPRIO_PRESENT)
++    memset(&kiocb, 0, sizeof(kiocb));
++    kiocb.ki_filp = file;
++    kiocb.ki_flags = iocb_flags(file);
++    kiocb.ki_ioprio = IOPRIO_DEFAULT;
++#else
++    init_sync_kiocb(&kiocb, file);
++#endif
++    kiocb.ki_pos = *ppos;
++    iov_iter_kvec(&iter, ITER_DEST, &iov, 1, size);
++    ret = seq_read_iter(&kiocb, &iter);
++    *ppos = kiocb.ki_pos;
++    return ret;
++}
++#else
++#define nv_seq_read_kbuf(file, buf, size, ppos) seq_read(file, buf, size, ppos)
++#endif
++
++/*
+  * Allow procfs to create file to exercise error forwarding.
+  * This is supported by CRAY platforms.
+  */
+@@ -47,10 +90,17 @@
+ #define NV_PROC_OPS_SET_OWNER()
+ 
+ #define NV_PROC_OPS_OPEN    proc_open
+-#define NV_PROC_OPS_READ    proc_read
+-#define NV_PROC_OPS_WRITE   proc_write
++// Linux 7.4：proc_read/proc_write 已移除，改為 proc_read_buf/proc_write_buf
++// （proc_read_buf 的緩衝區是核心位址，見 nv_seq_read_kbuf()）。
++#define NV_PROC_OPS_READ    proc_read_buf
++#define NV_PROC_OPS_READ_FUNC nv_seq_read_kbuf
++#define NV_PROC_OPS_WRITE   proc_write_buf
+ #define NV_PROC_OPS_LSEEK   proc_lseek
+ #define NV_PROC_OPS_RELEASE proc_release
++#define NV_PROC_OPS_WRITE_SIZE(n) .proc_write_size = (n),
++#define NV_PROC_READ_BUF_TYPE char *
++#define NV_PROC_WRITE_BUF_TYPE char *
++#define NV_PROC_COPY_FROM_USER(dst, src, n) (memcpy((dst), (src), (n)), 0)
+ #else
+ typedef struct file_operations nv_proc_ops_t;
+ 
+@@ -58,9 +108,14 @@
+ 
+ #define NV_PROC_OPS_OPEN    open
+ #define NV_PROC_OPS_READ    read
++#define NV_PROC_OPS_READ_FUNC seq_read
+ #define NV_PROC_OPS_WRITE   write
+ #define NV_PROC_OPS_LSEEK   llseek
+ #define NV_PROC_OPS_RELEASE release
++#define NV_PROC_OPS_WRITE_SIZE(n)
++#define NV_PROC_READ_BUF_TYPE char __user *
++#define NV_PROC_WRITE_BUF_TYPE const char __user *
++#define NV_PROC_COPY_FROM_USER(dst, src, n) copy_from_user((dst), (src), (n))
+ #endif
+ 
+ #define NV_CREATE_PROC_FILE(filename,parent,__name,__data)               \
+@@ -94,7 +149,7 @@
+ #define NV_DEFINE_SINGLE_PROCFS_FILE_HELPER(name, lock)                     \
+     static ssize_t nv_procfs_read_lock_##name(                              \
+         struct file *file,                                                  \
+-        char __user *buf,                                                   \
++        NV_PROC_READ_BUF_TYPE buf,                                          \
+         size_t size,                                                        \
+         loff_t *ppos                                                        \
+     )                                                                       \
+@@ -105,7 +160,7 @@
+         {                                                                   \
+             return ret;                                                     \
+         }                                                                   \
+-        size = seq_read(file, buf, size, ppos);                             \
++        size = nv_seq_read_kbuf(file, buf, size, ppos);                     \
+         up_read(&lock);                                                     \
+         return size;                                                        \
+     }                                                                       \
+@@ -167,7 +222,7 @@
+     static const nv_proc_ops_t nv_procfs_##name##_fops = {                  \
+         NV_PROC_OPS_SET_OWNER()                                             \
+         .NV_PROC_OPS_OPEN    = nv_procfs_open_##name,                       \
+-        .NV_PROC_OPS_READ    = seq_read,                                    \
++        .NV_PROC_OPS_READ    = NV_PROC_OPS_READ_FUNC,                       \
+         .NV_PROC_OPS_LSEEK   = seq_lseek,                                   \
+         .NV_PROC_OPS_RELEASE = nv_procfs_release_##name,                    \
+     };
+--- a/kernel/nvidia/nv-procfs.c
++++ b/kernel/nvidia/nv-procfs.c
+@@ -509,7 +509,7 @@
+ static ssize_t
+ nv_procfs_write_file(
+     struct file   *file,
+-    const char __user *buffer,
++    NV_PROC_WRITE_BUF_TYPE buffer,
+     size_t count,
+     loff_t *pos
+ )
+@@ -542,7 +542,7 @@
+ 
+     proc_buffer = &((char *)nvpp->data)[nvpp->off];
+ 
+-    if (copy_from_user(proc_buffer, buffer, count))
++    if (NV_PROC_COPY_FROM_USER(proc_buffer, buffer, count))
+     {
+         nv_printf(NV_DBG_ERRORS, "NVRM: failed to copy in proc data!\n");
+         status = -EFAULT;
+@@ -552,7 +552,8 @@
+         nvpp->off += count;
+     }
+ 
+-    *pos = nvpp->off;
++    if (pos != NULL)
++        *pos = nvpp->off;
+ 
+ done:
+     up(&nvpp->sp_lock);
+@@ -563,8 +564,9 @@
+ static nv_proc_ops_t nv_procfs_registry_fops = {
+      NV_PROC_OPS_SET_OWNER()
+     .NV_PROC_OPS_OPEN    = nv_procfs_open_registry,
+-    .NV_PROC_OPS_READ    = seq_read,
++    .NV_PROC_OPS_READ    = NV_PROC_OPS_READ_FUNC,
+     .NV_PROC_OPS_WRITE   = nv_procfs_write_file,
++    NV_PROC_OPS_WRITE_SIZE(NV_PROC_WRITE_BUFFER_SIZE)
+     .NV_PROC_OPS_LSEEK   = seq_lseek,
+     .NV_PROC_OPS_RELEASE = nv_procfs_close_registry,
+ };
+@@ -583,7 +585,7 @@
+ static ssize_t
+ nv_procfs_write_suspend_depth(
+     struct file *file,
+-    const char __user *buf,
++    NV_PROC_WRITE_BUF_TYPE buf,
+     size_t count,
+     loff_t *pos
+ )
+@@ -601,7 +603,7 @@
+         return -EINVAL;
+     }
+ 
+-    if (copy_from_user(kbuf, buf, count))
++    if (NV_PROC_COPY_FROM_USER(kbuf, buf, count))
+     {
+         return -EFAULT;
+     }
+@@ -642,7 +644,7 @@
+ static nv_proc_ops_t nv_procfs_suspend_depth_fops = {
+      NV_PROC_OPS_SET_OWNER()
+     .NV_PROC_OPS_OPEN    = nv_procfs_open_suspend_depth,
+-    .NV_PROC_OPS_READ    = seq_read,
++    .NV_PROC_OPS_READ    = NV_PROC_OPS_READ_FUNC,
+     .NV_PROC_OPS_WRITE   = nv_procfs_write_suspend_depth,
+     .NV_PROC_OPS_LSEEK   = seq_lseek,
+     .NV_PROC_OPS_RELEASE = single_release
+@@ -661,7 +663,7 @@
+ static ssize_t
+ nv_procfs_write_suspend(
+     struct file *file,
+-    const char __user *buf,
++    NV_PROC_WRITE_BUF_TYPE buf,
+     size_t count,
+     loff_t *pos
+ )
+@@ -681,7 +683,7 @@
+         return -EINVAL;
+     }
+ 
+-    if (copy_from_user(kbuf, buf, count))
++    if (NV_PROC_COPY_FROM_USER(kbuf, buf, count))
+     {
+         return -EFAULT;
+     }
+@@ -730,7 +732,7 @@
+ static nv_proc_ops_t nv_procfs_suspend_fops = {
+      NV_PROC_OPS_SET_OWNER()
+     .NV_PROC_OPS_OPEN    = nv_procfs_open_suspend,
+-    .NV_PROC_OPS_READ    = seq_read,
++    .NV_PROC_OPS_READ    = NV_PROC_OPS_READ_FUNC,
+     .NV_PROC_OPS_WRITE   = nv_procfs_write_suspend,
+     .NV_PROC_OPS_LSEEK   = seq_lseek,
+     .NV_PROC_OPS_RELEASE = single_release
+@@ -843,6 +845,7 @@
+      NV_PROC_OPS_SET_OWNER()
+     .NV_PROC_OPS_OPEN    = nv_procfs_open_exercise_error_forwarding,
+     .NV_PROC_OPS_WRITE   = nv_procfs_write_file,
++    NV_PROC_OPS_WRITE_SIZE(NV_PROC_WRITE_BUFFER_SIZE)
+     .NV_PROC_OPS_RELEASE = nv_procfs_close_exercise_error_forwarding,
+ };
+ 
+@@ -969,8 +972,9 @@
+ static nv_proc_ops_t nv_procfs_unbind_lock_fops = {
+     NV_PROC_OPS_SET_OWNER()
+     .NV_PROC_OPS_OPEN    = nv_procfs_open_unbind_lock,
+-    .NV_PROC_OPS_READ    = seq_read,
++    .NV_PROC_OPS_READ    = NV_PROC_OPS_READ_FUNC,
+     .NV_PROC_OPS_WRITE   = nv_procfs_write_file,
++    NV_PROC_OPS_WRITE_SIZE(NV_PROC_WRITE_BUFFER_SIZE)
+     .NV_PROC_OPS_LSEEK   = seq_lseek,
+     .NV_PROC_OPS_RELEASE = nv_procfs_close_unbind_lock,
+ };
+@@ -1308,8 +1312,9 @@
+ static const nv_proc_ops_t nv_procfs_numa_status_fops = {
+     NV_PROC_OPS_SET_OWNER()
+     .NV_PROC_OPS_OPEN    = nv_procfs_open_numa_status,
+-    .NV_PROC_OPS_READ    = seq_read,
++    .NV_PROC_OPS_READ    = NV_PROC_OPS_READ_FUNC,
+     .NV_PROC_OPS_WRITE   = nv_procfs_write_file,
++    NV_PROC_OPS_WRITE_SIZE(NV_PROC_WRITE_BUFFER_SIZE)
+     .NV_PROC_OPS_LSEEK   = seq_lseek,
+     .NV_PROC_OPS_RELEASE = nv_procfs_close_numa_status,
+ };
+@@ -1317,7 +1322,7 @@
+ static const nv_proc_ops_t nv_procfs_offline_pages_fops = {
+     NV_PROC_OPS_SET_OWNER()
+     .NV_PROC_OPS_OPEN    = nv_procfs_open_offline_pages,
+-    .NV_PROC_OPS_READ    = seq_read,
++    .NV_PROC_OPS_READ    = NV_PROC_OPS_READ_FUNC,
+     .NV_PROC_OPS_LSEEK   = seq_lseek,
+     .NV_PROC_OPS_RELEASE = nv_procfs_close_offline_pages,
+ };
+--- a/kernel/nvidia/nv-caps.c
++++ b/kernel/nvidia/nv-caps.c
+@@ -362,7 +362,7 @@
+ }
+ 
+ static ssize_t nv_cap_procfs_write(struct file *file,
+-                                    const char __user *buffer,
++                                    NV_PROC_WRITE_BUF_TYPE buffer,
+                                     size_t count, loff_t *pos)
+ {
+     nv_cap_file_private_t *private = NULL;
+@@ -394,7 +394,7 @@
+ 
+     proc_buffer = &private->buffer[private->offset];
+ 
+-    if (copy_from_user(proc_buffer, buffer, count))
++    if (NV_PROC_COPY_FROM_USER(proc_buffer, buffer, count))
+     {
+         nv_printf(NV_DBG_ERRORS, "nv-caps: failed to copy in proc data!\n");
+         count = -EFAULT;
+@@ -404,7 +404,8 @@
+     private->offset += count;
+     proc_buffer[count] = '\0';
+ 
+-    *pos = private->offset;
++    if (pos != NULL)
++        *pos = private->offset;
+ 
+ done:
+     up_read(&nv_system_pm_lock);
+@@ -501,7 +502,7 @@
+     .NV_PROC_OPS_OPEN    = nv_cap_procfs_open,
+     .NV_PROC_OPS_RELEASE = nv_cap_procfs_release,
+     .NV_PROC_OPS_WRITE   = nv_cap_procfs_write,
+-    .NV_PROC_OPS_READ    = seq_read,
++    .NV_PROC_OPS_READ    = NV_PROC_OPS_READ_FUNC,
+     .NV_PROC_OPS_LSEEK   = seq_lseek,
+ };
+ 
+--- a/kernel/nvidia-drm/nvidia-drm-fence.c
++++ b/kernel/nvidia-drm/nvidia-drm-fence.c
+@@ -373,7 +373,7 @@
+ 
+     dma_fence_init(&nv_fence->base, &nv_drm_gem_prime_fence_ops,
+                    &nv_fence->lock, nv_prime_fence_context->base.context,
+-                   seqno);
++                   seqno, 0);
+ 
+     /* The context maintains a reference to any pending fences. */
+     dma_fence_get(&nv_fence->base);
+@@ -1463,7 +1463,7 @@
+     /* Initializes the fence with one reference (for the caller) */
+     dma_fence_init(fence, &nv_drm_semsurf_fence_ops,
+                    &nv_fence->lock,
+-                   ctx->base.context, wait_value);
++                   ctx->base.context, wait_value, 0);
+ 
+     __nv_drm_semsurf_ctx_add_pending(ctx, nv_fence, timeout_value_ms);
+ 
+--- a/kernel/nvidia/nv.c
++++ b/kernel/nvidia/nv.c
+@@ -330,12 +330,20 @@
+     }
+ 
+ #if defined(MSR_AMD64_SYSCFG)
+-    rdmsr(MSR_AMD64_SYSCFG, lo_val, hi_val);
++    {
++        NvU64 val = rdmsrq(MSR_AMD64_SYSCFG);
++        lo_val = (NvU32)val;
++        hi_val = (NvU32)(val >> 32);
++    }
+ #if defined(MSR_AMD64_SYSCFG_MEM_ENCRYPT)
+     return (lo_val & MSR_AMD64_SYSCFG_MEM_ENCRYPT) ? NV_TRUE : NV_FALSE;
+ #endif //defined(MSR_AMD64_SYSCFG_MEM_ENCRYPT)
+ #elif defined(MSR_K8_SYSCFG)
+-    rdmsr(MSR_K8_SYSCFG, lo_val, hi_val);
++    {
++        NvU64 val = rdmsrq(MSR_K8_SYSCFG);
++        lo_val = (NvU32)val;
++        hi_val = (NvU32)(val >> 32);
++    }
+ #if defined(MSR_K8_SYSCFG_MEM_ENCRYPT)
+     return (lo_val & MSR_K8_SYSCFG_MEM_ENCRYPT) ? NV_TRUE : NV_FALSE;
+ #endif //defined(MSR_K8_SYSCFG_MEM_ENCRYPT)

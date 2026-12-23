@@ -22,12 +22,13 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
 與 `Capricornus007/linux-cachyos-cjktty`（7.x stable、CachyOS 腳本式補丁）**互不相干、各自存在**：
 那位是 cachyos+cjktty，這裡是 next 全疊加棧。
 
-## 分支（2026-12-23 拆分）
+## 分支（2026-12-23 拆分，apk 為主分支）
 
 | 分支 | 用途 |
 |---|---|
-| **`master`（主分支）** | **apk 倉庫**：`build.yml` 用 archlinux 容器編譯核心，再用 Alpine 官方 `apk-tools-static` 打成已簽章的 apk（v3 格式），發佈到 `zen1th-apk-repo` release。 |
-| `pacman` | **pacman 打包**：保有 `pkgbuild/PKGBUILD`（split 出 `linux-zen1th`／`linux-zen1th-headers`／`linux-zen1th-zfs`），由該分支 `build.yml` 手動觸發，發佈到 `zen1th-repo` release。不含 merge-bot（整合中樞只在 master）。 |
+| **`apk`（主分支）** | **apk 倉庫**：`build.yml` 用 archlinux 容器編譯核心，再用 Alpine 官方 `apk-tools-static` 打成已簽章的 apk（v3 格式），發佈到 `zen1th-apk-repo` release。也保有自 `pacman` 分支遷入的 `pkgbuild/PKGBUILD` 與 `.github/workflows/build-pacman.yml`（pacman 建置暫時放置，只留手動 `workflow_dispatch`，避免與 apk 每 3 小時建置同時跑）；不含 merge-bot 衝突區（整合中樞仍跑在預設分支）。 |
+| `pacman` | 舊 pacman 打包分支（`pkgbuild/PKGBUILD` 已遷到 `apk` 主分支，原分支保留未再改動）。 |
+| `master` | 舊 apk 主分支（已由 `apk` 取代，不再使用）。 |
 | `zen1th` | **整合快照分支**（merge-bot 每日全量重組）：next ⊕ zen ⊕ xanmod ⊕ BORE ⊕ cjktty 的實際源碼，附 `config/` 與 `ci/`。無上游歷史（單提交鏈、≤30 代），真實 next commit 記在 `.scm_version`。 |
 | `zen1th-conflicts` | merge-bot 衝突清單。 |
 
@@ -44,7 +45,7 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
 | `ci/fonts/` | Spleen 2.3.0 BDF（BSD-2-Clause）與 `merge-spleen.py`：只覆蓋 Spleen 有的 1018 個非 CJK 字形，CJK 保持 cjktty 的 Unifont 不動 |
 | `ci/zfs/` | OpenZFS 對 Linux 7.4 的四個適配補丁（`zfs-7.4-version.patch`、`zfs-7.4-mm.patch`、`zfs-7.4-procfs.patch`、`zfs-7.4-sysfs-must-init.patch`） |
 | `ci/xanmod-adapted/` | xanmod 層跟 next 長期衝突的手工三路合併適配版 |
-| `patches/` | BORE 官方補丁的 next 適配版 |
+| `patches/` | BORE 官方補丁的 next 適配版；`nvidia-620.85.02-linux7.4.patch` 是 NVIDIA 620.85.02 閉源核心模組對 Linux 7.4（新 procfs API、`dma_fence_init()` 多一參數、`rdmsrq()`）的相容補丁 |
 
 ## 流程（全自動）
 
@@ -52,7 +53,7 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
    依 merge-base 算 zen/xanmod **淨差量**逐檔 3way 套用，再打 BORE 與 cjktty，
    把 repo 的 `config/`、`ci/` 放進快照樹，執行 `ci/fonts/merge-spleen.py` 併入 Spleen 並 `--check`，
    硬校驗 `ci/build-apk.sh`／`ci/pack-apk.sh`／`ci/apk-version.py`／config／fonts／ZFS 補丁在位後推單提交快照。
-2. 合併成功 → `repository_dispatch` 觸發 master 的 `build.yml`：
+2. 合併成功 → `repository_dispatch` 觸發 `apk` 主分支的 `build.yml`：
    - 下載 OpenZFS master tarball（跟最新，不固定 commit）。
    - `ci/build-apk.sh`：baseconfig → localmodconfig → keep.fragment → znver3 → LTO 模式 → olddefconfig；
      Spleen 字形自檢；OpenZFS 套四個補丁、`configure --with-config=kernel --enable-linux-builtin`、
@@ -84,7 +85,7 @@ rc 核心為 `7.4.0.20261218_rc7-r1`；不用 apk 的 `~hash` 是因為
 GitHub release asset 名稱會把 `~` 換成 `.`），由 `ci/apk-version.py` 生成並在打包時驗證。
 同一快照重建時可用 `workflow_dispatch` 的 `apk_rev` 輸入把修訂號改大（預設 1）。
 
-pacman 分支的 `pkgver()` 同樣由核心 release 推導，
+`pkgbuild/PKGBUILD`（apk 主分支內，自 `pacman` 分支遷入）的 `pkgver()` 同樣由核心 release 推導（無提交哈希），
 `prepare()` 會寫入 `localversion.20-pkgname` 並自檢 `pkgver` 與 `make kernelrelease` 一致。
 
 ## 已知代價（誠實記錄）
@@ -105,7 +106,10 @@ pacman 分支的 `pkgver()` 同樣由核心 release 推導，
   `-O3 -march=znver3`）編好 `libxxhash-0.8.4-r0.apk` 安裝在 `/usr/lib/libxxhash.so.0`。
 - NVIDIA MX450 的官方驅動（620.85.02 閉源核心模組，來自 NVIDIA 官方 .run）不在核心樹內，需另外編譯成外部模組並安裝
   NVIDIA 使用者空間函式庫；核心已停用 nouveau。核心 7.4 把 legacy GPIO API 移到 `CONFIG_GPIOLIB_LEGACY`，
-  已寫進 `config/keep.fragment`（不開的話 `nv-gpio.c` 會報 `gpio_get_value` 未宣告）。
+  已寫進 `config/keep.fragment`（`ci/build-apk.sh` 另把 `drivers/gpio/Kconfig` 的 `if COMPILE_TEST` 拿掉，否則
+  localmodconfig 後 `olddefconfig` 會把它砍回 n，不開的話 `nv-gpio.c` 會報 `gpio_get_value` 未宣告）。
+  NVIDIA 620.85.02 源碼對 Linux 7.4 的相容修正（新 `proc_read_buf`／`proc_write_buf` procfs 介面、
+  `dma_fence_init()` 第六個參數、`rdmsrq()`）記在 `patches/nvidia-620.85.02-linux7.4.patch`。
 - BORE/zen/xanmod 合併區（kernel/sched、Kconfig、mm/）有衝突風險：merge-bot 會紅，
   修復＝在整合分支上手動解一次。
 - OpenZFS 跟 master 最新：API 漂移時 `ci/zfs/` 四個補丁可能要更新，建置會紅提醒。

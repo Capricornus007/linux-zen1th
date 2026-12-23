@@ -2,7 +2,7 @@
 # 建置 linux-zen1th 核心並整理成 apk 打包用的 staging 目錄。
 #
 # 用法：build-apk.sh <meta-dir> <kernel-src> <zfs-src> <stage-root>
-#   meta-dir   ：master 分支檢出（config/、ci/）
+#   meta-dir   ：apk 主分支檢出（config/、ci/）
 #   kernel-src ：zen1th 快照（已 clone 的 git 樹）
 #   zfs-src    ：已解壓的 OpenZFS master（尚未套 ci/zfs/*.patch）
 #   stage-root ：輸出 staging（img/、mods/、info.txt）

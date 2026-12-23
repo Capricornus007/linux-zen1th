@@ -142,12 +142,12 @@ jobs:
           if [ "$made" = 0 ]; then
             echo "::warning::無法建立額外 swap file（磁碟不足或 swapon 不允許），繼續編譯"
           fi
-      - name: 取 master（建置腳本/config）與 zen1th 快照
+      - name: 取 apk（建置腳本/config）與 zen1th 快照
         if: steps.check.outputs.skip != 'true'
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           set -euo pipefail
-          git clone -q --branch master "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /home/builder-meta
+          git clone -q --branch apk "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /home/builder-meta
           git clone -q --branch zen1th "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /home/builder-src
           git -C /home/builder-meta   remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git -C /home/builder-src    remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
@@ -241,7 +241,7 @@ jobs:
           tag_name: zen1th-apk-repo
           name: zen1th apk repository（每 3 小时自动检查，只留最新核心）
           body: |
-            linux-zen1th 自建 apk 倉庫（apk-tools v3；master＝apk 主分支）。
+            linux-zen1th 自建 apk 倉庫（apk-tools v3；apk＝主分支）。
             套件：`linux-zen1th`（vmlinuz／System.map／config）＋ `linux-zen1th-modules`（模組）＋ `linux-zen1th-headers`（外部模組編譯用）；
             ZFS 已內建（CONFIG_ZFS=y），不需要 zfs-kmod。
             xiaoxin 的 `/etc/apk/repositories` 加：
