@@ -66,25 +66,25 @@ jobs:
           git clone -q --depth 1 --branch zen1th \
             "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /tmp/zen1th-check
           want=$(python3 -c '
-import pathlib, re, sys
-root = pathlib.Path("/tmp/zen1th-check")
-vals = {}
-for line in (root / "Makefile").read_text().splitlines():
-    m = re.match(r"^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)\s*=\s*(.*)$", line)
-    if m:
-        vals[m.group(1)] = m.group(2).strip()
-kv = vals.get("VERSION","") + "." + vals.get("PATCHLEVEL","") + "." + vals.get("SUBLEVEL","") + vals.get("EXTRAVERSION","")
-nv = (root / "localversion-next").read_text().strip() if (root / "localversion-next").exists() else ""
-m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)*)(?:-rc([0-9]+))?", kv)
-if not m:
-    sys.exit(1)
-base = m.group(1)
-suffix = "_rc" + m.group(2) if m.group(2) else ""
-d = re.search(r"-next-([0-9]{8})", nv)
-if d:
-    base += "." + d.group(1)
-print(base + suffix + "-r1")
-' 2>/dev/null || true)
+          import pathlib, re, sys
+          root = pathlib.Path("/tmp/zen1th-check")
+          vals = {}
+          for line in (root / "Makefile").read_text().splitlines():
+              m = re.match(r"^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)\s*=\s*(.*)$", line)
+              if m:
+                  vals[m.group(1)] = m.group(2).strip()
+          kv = vals.get("VERSION","") + "." + vals.get("PATCHLEVEL","") + "." + vals.get("SUBLEVEL","") + vals.get("EXTRAVERSION","")
+          nv = (root / "localversion-next").read_text().strip() if (root / "localversion-next").exists() else ""
+          m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)*)(?:-rc([0-9]+))?", kv)
+          if not m:
+              sys.exit(1)
+          base = m.group(1)
+          suffix = "_rc" + m.group(2) if m.group(2) else ""
+          d = re.search(r"-next-([0-9]{8})", nv)
+          if d:
+              base += "." + d.group(1)
+          print(base + suffix + "-r1")
+          ' 2>/dev/null || true)
           rm -rf /tmp/zen1th-check
           echo "远端包: ${remote:-无} / 本轮期望: linux-zen1th-${want:-?}.apk"
           if [ -n "$remote" ] && [ -n "$want" ] && [ "$remote" = "linux-zen1th-${want}.apk" ]; then
