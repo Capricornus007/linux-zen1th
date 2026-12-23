@@ -59,6 +59,11 @@ pkgver() {
   done
   lv="$lv${_localversion}.g$(git rev-parse --short=12 HEAD)"
   rel="${kv}${lv}"
+  # 版本統一自檢：這裡算出的核心 release 必須等於 make kernelrelease
+  # （makepkg 7 的執行順序是 prepare() → pkgver()，所以自檢放這裡，不能放 prepare）
+  local krel
+  krel=$(make -s kernelrelease 2>/dev/null | tr -d '\n' || true)
+  [ "$krel" = "$rel" ] || { echo "版本號不一致：kernelrelease=$krel 期望=$rel" >&2; return 1; }
   printf '%s' "$(printf '%s' "$rel" | tr '-' '.')"
 }
 
@@ -106,12 +111,6 @@ prepare() {
   esac
   scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
   make LLVM=1 olddefconfig
-
-  # 版本統一自檢：pacman pkgver 必須等於核心 release（'-'→'.'）
-  local krel
-  krel=$(make -s kernelrelease)
-  [ "$(printf '%s' "$krel" | tr '-' '.')" = "$pkgver" ] \
-    || { echo "版本號不一致：kernelrelease=$krel pkgver=$pkgver"; exit 1; }
 
   echo "--- Spleen 英數字形自檢（英數＝Spleen、CJK＝cjktty Unifont）---"
   python3 ci/fonts/merge-spleen.py --check \
