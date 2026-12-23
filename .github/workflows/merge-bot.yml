@@ -349,7 +349,7 @@ jobs:
           echo "$NEXTSHA" > .scm_version
           git add -A; git add -f .scm_version
           git commit -qm "zen1th snapshot $(date -u +%F) next=${NEXTSHA:0:12}" || true
-          # 推送前硬校驗：master（apk 主分支）的建置腳本與 config 必須真的在快照樹裡。
+          # 推送前硬校驗：apk（主分支）的建置腳本與 config 必須真的在快照樹裡（本 workflow 由預設分支 apk 的 checkout 取得 config/ci）。
           git ls-tree HEAD --name-only | grep -qx .scm_version || { echo "::error::快照樹缺 .scm_version"; exit 1; }
           TREE_FILES=$(git ls-tree -r HEAD --name-only)
           for f in ci/fonts/merge-spleen.py ci/fonts/spleen-8x16.bdf ci/fonts/spleen-16x32.bdf \
