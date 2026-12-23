@@ -144,8 +144,8 @@ prepare() {
   esac
   grep -qx "$ltoopt" .config || { echo "config 自檢失敗：$ltoopt"; exit 1; }
   # PC 喇叭（pcspkr）一律停用：使用者 2026-12-23 要求刪掉，不允許 olddefconfig 回選
-  for o in "# CONFIG_PCSPKR_PLATFORM is not set" "# CONFIG_INPUT_PCSPKR is not set" "# CONFIG_SND_PCSP is not set"; do
-    grep -qxF "$o" .config || { echo "config 自檢失敗（應停用）：$o"; exit 1; }
+  for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP; do
+    if grep -qE "^CONFIG_${o}=" .config; then echo "config 自檢失敗（應停用）：CONFIG_${o}"; exit 1; fi
   done
   # znver3 落地自檢（映射在 scripts/Makefile.x86，2026-11-26 上游重構後的新位置）
   grep -q 'march=znver3' scripts/Makefile.x86 || { echo "自檢失敗：scripts/Makefile.x86 無 znver3 映射"; exit 1; }
