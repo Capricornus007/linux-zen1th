@@ -27,7 +27,7 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
 | 分支 | 用途 |
 |---|---|
 | **`apk`（主分支）** | **apk 倉庫**：`build.yml` 用 archlinux 容器編譯核心，再用 Alpine 官方 `apk-tools-static` 打成已簽章的 apk（v3 格式），發佈到 `zen1th-apk-repo` release。也保有自 `pacman` 分支遷入的 `pkgbuild/PKGBUILD` 與 `.github/workflows/build-pacman.yml`（pacman 建置暫時放置，只留手動 `workflow_dispatch`，避免與 apk 每 3 小時建置同時跑）；不含 merge-bot 衝突區（整合中樞仍跑在預設分支）。 |
-| `pacman` | 舊 pacman 打包分支（`pkgbuild/PKGBUILD` 已遷到 `apk` 主分支，原分支保留未再改動）。 |
+| `pacman` | **pacman 打包分支**：`pkgbuild/PKGBUILD` 與 `apk` 主分支同步（FullLTO、版本不含提交哈希），`build.yml` 只留手動 `workflow_dispatch`，發佈到 `zen1th-repo` release。 |
 | `zen1th` | **整合快照分支（不是打包分支，不可刪）**：merge-bot 每日全量重組的 next ⊕ zen ⊕ xanmod ⊕ BORE ⊕ cjktty 實際源碼樹，附 `config/` 與 `ci/`。`build.yml` 與 `build-pacman.yml` 都用 `git clone --branch zen1th` 取核心源碼，刪掉就沒有源碼可編。無上游歷史（單提交鏈、≤30 代），真實 next commit 記在 `.scm_version`。 |
 | `zen1th-conflicts` | merge-bot 失敗時的衝突清單（純文字紀錄，由 `merge-bot.yml` 自動推送；不是打包分支）。 |
 
