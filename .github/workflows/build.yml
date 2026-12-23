@@ -16,7 +16,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: zen1th-build
+  group: zen1th-build-apk
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 jobs:
   pkg:
