@@ -16,7 +16,7 @@ KSRC=${2:?kernel-src}
 ZFSRC=${3:?zfs-src}
 STAGE=${4:?stage-root}
 JOBS=${JOBS:-$(nproc)}
-LTO=${ZEN1TH_LTO:-full}
+LTO=${ZEN1TH_LTO:-thin}
 LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
 
 log() { echo "=== [$(date -u +%H:%M:%S)] $* ==="; }
@@ -25,15 +25,6 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 cd "$KSRC"
 log "zen1th 快照 $(git rev-parse HEAD)"
 SHORT=$(git rev-parse --short=12 HEAD)
-# FullLTO 的 lld 預設只開 1 個 codegen 分區，7.4 + ZFS 內建在 GitHub 16GB runner
-# 會在 `LD vmlinux.o` 被 OOM killer 殺掉（run 51247569894 實錘，Error 137）。
-# 給 lld 多個 codegen 分區以壓低峰值記憶體（選項見 ld.lld --help）。
-if [ "$LTO" = full ]; then
-  if ! grep -q -- '--lto-partitions' Makefile; then
-    sed -i "/^KBUILD_LDFLAGS += -mllvm -import-instr-limit=5$/a KBUILD_LDFLAGS += --lto-partitions=${ZEN1TH_LTO_PARTITIONS:-16}" Makefile
-  fi
-  grep -n -- '--lto-partitions' Makefile || fail "無法寫入 --lto-partitions"
-fi
 # 核心 release 與 pacman 分支同源（localversion.20-pkgname 加上 -zen1th.g<sha>）
 echo "${LOCALVERSION}.g${SHORT}" > localversion.20-pkgname
 

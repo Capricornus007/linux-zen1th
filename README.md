@@ -1,7 +1,8 @@
 # linux-zen1th
 
 自用的最尖端內核：**linux-next 尖端 ⊕ BORE(CachyOS) ⊕ zen-kernel ⊕ xanmod ⊕ lily(archlinuxcn) ⊕ cjktty**，
-編譯工具鏈 **clang + lld + LTO（`LLVM=1`）**（預設 FullLTO，可用 `ZEN1TH_LTO=thin|thin-dist|none` 切換）；
+編譯工具鏈 **clang + lld + LTO（`LLVM=1`）**（可用 `ZEN1TH_LTO=full|thin|thin-dist|none` 選擇，預設 ThinLTO；
+FullLTO 已實作但 GitHub 免費 16GB runner 連結時 OOM（Error 137），見下方「已知代價」）；
 編譯目標 **znver3**（本機 xiaoxin：Ryzen 5 5600U／Zen 3），模組按本機硬件精簡（localmodconfig + keep.fragment）。
 CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，編出來的內核在本機可能直接非法指令。
 主控台字型：**CJK = cjktty 的 Unifont**（16x16／32x32），**英數＝Spleen 2.3.0**
@@ -75,7 +76,9 @@ pacman 分支的 `pkgver()` 同樣由核心 release 推導（`7.4.0.xanmod2.next
 
 ## 已知代價（誠實記錄）
 
-- FullLTO 吃記憶體與時間，比 ThinLTO 久很多；預設 FullLTO 是使用者要求，切換用 workflow 的 `lto` 輸入。
+- FullLTO 吃記憶體與時間，比 ThinLTO 久很多；2026-12-23 實測 GitHub 16GB runner 兩次 OOM（Error 137：
+  run 51247569894 在 `LD vmlinux.o`、run 51256195850 在 `LD [M] amdgpu.o`），所以 CI 預設 ThinLTO。
+  workflow 的 `lto` 輸入仍可選 `full`／`thin`／`thin-dist`／`none`，記憶體足夠的機器可自行選 FullLTO。
 - BORE/zen/xanmod 合併區（kernel/sched、Kconfig、mm/）有衝突風險：merge-bot 會紅，
   修復＝在整合分支上手動解一次。
 - OpenZFS 跟 master 最新：API 漂移時 `ci/zfs/` 四個補丁可能要更新，建置會紅提醒。
