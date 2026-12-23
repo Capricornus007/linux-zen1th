@@ -354,7 +354,7 @@ jobs:
           TREE_FILES=$(git ls-tree -r HEAD --name-only)
           for f in ci/fonts/merge-spleen.py ci/fonts/spleen-8x16.bdf ci/fonts/spleen-16x32.bdf \
                    ci/zfs/zfs-7.4-version.patch ci/zfs/zfs-7.4-mm.patch ci/zfs/zfs-7.4-procfs.patch \
-                   ci/linux-zen1th-zfs.install; do
+                   ci/zfs/zfs-7.4-sysfs-must-init.patch ci/linux-zen1th-zfs.install; do
             grep -qx "$f" <<<"$TREE_FILES" || { echo "::error::快照樹缺 $f"; exit 1; }
           done
           TREE=$(git rev-parse 'zen1th^{tree}')

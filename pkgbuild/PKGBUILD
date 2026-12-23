@@ -29,7 +29,7 @@ makedepends=(git bc flex bison openssl python perl rsync cpio kmod zstd
 options=(!debug)
 source=(
   "git+https://github.com/$_RepoOwner/linux-zen1th.git#branch=$_integration_branch"
-  # OpenZFS 指定 commit（2.4.99 master，ci/zfs 三補丁即針對此版測試）
+  # OpenZFS 指定 commit（2.4.99 master，ci/zfs 補丁即針對此版測試）
   "zfs-${_zfscommit}.tar.gz::https://github.com/openzfs/zfs/archive/${_zfscommit}.tar.gz"
 )
 sha256sums=('SKIP'

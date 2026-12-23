@@ -1,0 +1,11 @@
+diff --git a/config/kernel-sysfs.m4 b/config/kernel-sysfs.m4
+--- a/config/kernel-sysfs.m4
++++ b/config/kernel-sysfs.m4
+@@ -15,6 +15,7 @@
+ 		#include <linux/kobject.h>
+ 	],[
+ 		struct kobj_type __attribute__ ((unused)) kt = {
++			.release = NULL,
+ 			.default_groups = (const struct attribute_group **)NULL };
+ 	])
+ ])

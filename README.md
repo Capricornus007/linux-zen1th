@@ -6,7 +6,7 @@
 CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，編出來的內核在本機可能直接非法指令。
 主控台字型：**CJK = cjktty 的 Unifont**（16x16／32x32），**英數＝Spleen 2.3.0**（`ci/fonts/merge-spleen.py` 在 merge-bot 併入，
 PKGBUILD 的 `prepare()` 再逐字自檢）。
-另外附帶 **ZFS 核心模組**（OpenZFS 2.4.99 + `ci/zfs/` 三個 Linux 7.4 適配補丁，獨立 split 套件 `linux-zen1th-zfs`）。
+另外附帶 **ZFS 核心模組**（OpenZFS 2.4.99 + `ci/zfs/` 四個 Linux 7.4 適配補丁，獨立 split 套件 `linux-zen1th-zfs`）。
 
 與 `Capricornus007/linux-cachyos-cjktty`（7.x stable、CachyOS 腳本式補丁）**互不相干、各自存在**：
 那位是 cachyos+cjktty，這裡是 next 全疊加棧。
@@ -22,7 +22,7 @@ PKGBUILD 的 `prepare()` 再逐字自檢）。
 | `config/keep.fragment` | localmodconfig 裁剪後強制補回的硬需求（NVME=y/EXT4=y/vfat/BTF/dae 16 項/RTL8852AE…） |
 | `ci/lsmod.list` | 本機 `lsmod` 實錄，給 localmodconfig 當白名單 |
 | `ci/fonts/` | Spleen 2.3.0 的 `spleen-8x16.bdf`／`spleen-16x32.bdf`（BSD-2-Clause，見 `spleen-LICENSE`）與 `merge-spleen.py`：把 Spleen 有涵蓋的 1018 個非 CJK 字形寫入 cjktty 的 `font_cjk_16x16.h`／`font_cjk_32x32.h`，CJK 保持 Unifont 不動 |
-| `ci/zfs/` | OpenZFS 對 Linux 7.4 的三個適配補丁（`zfs-7.4-version.patch`、`zfs-7.4-mm.patch`、`zfs-7.4-procfs.patch`），build() 依序套用 |
+| `ci/zfs/` | OpenZFS 對 Linux 7.4 的四個適配補丁（`zfs-7.4-version.patch`、`zfs-7.4-mm.patch`、`zfs-7.4-procfs.patch`、`zfs-7.4-sysfs-must-init.patch`），build() 依序套用 |
 | `ci/linux-zen1th-zfs.install` | zfs 套件安裝／升級／移除後跑 `depmod -a` |
 
 ## 流程（全自動）
@@ -56,6 +56,9 @@ PKGBUILD 的 `prepare()` 再逐字自檢）。
 - xanmod 的 7.3 分支若停更，重建時改用其當前 HEAD 分支（改 merge-bot 一行）。
 - cjktty 補丁按主版本（v7.x）：next 大版本跳動時需新補丁，衝突即紅提醒。
 - ZFS 固定在 OpenZFS 指定 commit（`pkgbuild/PKGBUILD` 的 `_zfscommit`），
-  `ci/zfs/` 三個補丁是針對該版；OpenZFS／核心 API 再漂移時要更新補丁或 commit。
+  `ci/zfs/` 四個補丁是針對該版；OpenZFS／核心 API 再漂移時要更新補丁或 commit。
+  其中 `zfs-7.4-sysfs-must-init.patch` 修的是：核心 `struct kobj_type.release` 加上 `__must_init` 後，
+  clang 的 `-Wuninitialized-explicit-init` 會讓 OpenZFS 的 `default_groups` 探測編譯失敗
+  （誤判成沒有 `default_groups`，進而撞到已從核心移除的 `default_attrs`）。
 - Spleen 只覆蓋其 BDF 內有的 1018 個 codepoint（ASCII、Latin-1、Latin Ext-A、框線、區塊、點字等），
   沒有涵蓋的符號仍用 cjktty 原字形；CJK 一律用 cjktty 的 Unifont。
