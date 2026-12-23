@@ -36,8 +36,10 @@ jobs:
           mkdir -p /opt/apk
           curl -fsSL --retry 3 --max-time 120 -o /tmp/APKINDEX.tar.gz \
             https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/APKINDEX.tar.gz
-          APKVER=$(tar -xzf /tmp/APKINDEX.tar.gz -O APKINDEX \
-            | awk '/^P:apk-tools-static$/{f=1;next} /^$/{f=0} f&&/^V:/{print substr($0,3); exit}')
+          # 不可把 tar 直接管進「提早 exit 的 awk」：set -o pipefail 下 tar 吃 SIGPIPE＝141
+          # （run 51245481280 實錘）。先落檔再解析。
+          tar -xzf /tmp/APKINDEX.tar.gz -O APKINDEX > /tmp/APKINDEX
+          APKVER=$(awk '/^P:apk-tools-static$/{f=1;next} /^$/{f=0} f&&/^V:/{print substr($0,3); exit}' /tmp/APKINDEX)
           [ -n "$APKVER" ] || { echo "::error::查不到 apk-tools-static 版本"; exit 1; }
           echo "apk-tools-static=$APKVER"
           curl -fsSL --retry 3 --max-time 120 -o /tmp/apk-tools-static.apk \
@@ -132,7 +134,7 @@ jobs:
           grep -qxF "$ltoopt" "$cfg" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-full}）"; exit 1; }
           grep -q ' zfs_init$' "/home/builder-apk-stage/img/boot/System.map-$KERNEL_RELEASE" \
             || { echo "System.map 找不到 zfs_init（ZFS 沒編進核心）"; exit 1; }
-          if find /home/builder-apk-stage/mods \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit | grep -q .; then
+          if [ -n "$(find /home/builder-apk-stage/mods \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit)" ]; then
             echo "modules 內仍有 pcspkr／snd-pcsp 模組"; exit 1
           fi
           ls -l /home/builder-out/*.apk /home/builder-out/Packages.adb
