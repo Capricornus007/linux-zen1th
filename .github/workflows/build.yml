@@ -58,8 +58,10 @@ jobs:
             | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["name"] for a in d.get("assets",[]) if a["name"].startswith("linux-zen1th-") and "-modules-" not in a["name"] and a["name"].endswith(".apk")), ""))' 2>/dev/null || true)
           head_sha=$(git ls-remote "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
                        refs/heads/zen1th 2>/dev/null | awk '{print substr($1,1,12)}' || true)
-          echo "远端包: ${remote:-无} / 本轮快照 sha: ${head_sha:-无}"
-          if [ -n "$remote" ] && [ -n "$head_sha" ] && [[ "$remote" == *"~${head_sha}-"* ]]; then
+          sha_dec=""
+          [ -n "$head_sha" ] && sha_dec=$(printf '%d' "0x${head_sha}" 2>/dev/null || true)
+          echo "远端包: ${remote:-无} / 本轮快照 sha: ${head_sha:-无}（十進位 ${sha_dec:-无}）"
+          if [ -n "$remote" ] && [ -n "$sha_dec" ] && [[ "$remote" == *".${sha_dec}"* ]]; then
             echo "版本未变，跳过本轮定时构建"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -194,7 +196,8 @@ jobs:
         run: |
           set -euo pipefail
           . /home/builder-apk-stage/info.txt
-          TAG="zen1th-apk-${APK_VERSION}"
+          # git tag 不接受 '~'；新版本格式本來就只有數字與點，這裡再防禦性過濾
+          TAG="zen1th-apk-$(printf '%s' "$APK_VERSION" | sed 's/[^A-Za-z0-9._-]//g')"
           echo "归档 tag: $TAG"
           cd /home/builder-out
           python3 /home/builder-meta/ci/release-manage.py archive "$TAG" \

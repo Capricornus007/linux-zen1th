@@ -68,8 +68,9 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
 `7.4.0-xanmod2-next-20261221-zen1th.g89e22e01706e`（與 `localversion*`、`localversion-next` 一致）。
 pacman 套件 pkgver 把 `-` 換成 `.` 與之對應；apk 版本語法只允許
 `digit{.digit}{letter}{_suffix}` 等有限格式（見 `src/version.c`），
-所以 apk 版本取 `7.4.0.<next日期>~<快照sha>-r1`（rc 核心為 `7.4.0.<日期>_rcN~<sha>-rN`），
-由 `ci/apk-version.py` 生成並在打包時驗證。
+所以 apk 版本取 `7.4.0.<next日期>.<快照提交時間>.<sha十進位>-r1`
+（rc 核心為 `7.4.0.<日期>.<時間>.<sha十進位>_rcN-rN`；不用 apk 的 `~hash` 是因為
+GitHub release asset 名稱會把 `~` 換成 `.`），由 `ci/apk-version.py` 生成並在打包時驗證。
 
 pacman 分支的 `pkgver()` 同樣由核心 release 推導（`7.4.0.xanmod2.next.20261221.zen1th.g<sha>`），
 `prepare()` 會寫入 `localversion.20-pkgname` 並自檢 `pkgver` 與 `make kernelrelease` 一致。

@@ -146,9 +146,11 @@ if find "$STAGE/mods" \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit | 
   fail "modules 內仍有 pcspkr／snd-pcsp"
 fi
 
-# apk 版本：kernelversion + next 日期 + 快照 sha（apk 語法不允許 '-' 與任意字串）
-APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "$SHORT" "${APK_REV:-1}")
+# apk 版本：kernelversion + next 日期 + 快照提交時間 + sha 十進位
+# （apk 語法不允許 '-' 與任意字串，GitHub release asset 不允許 '~'）
+CTIME=$(git show -s --format=%ct HEAD)
+APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "$SHORT" "${APK_REV:-1}" "$CTIME")
 echo "apk_version=$APK_VER"
-printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nSNAPSHOT_SHA=%s\nLTO=%s\n' \
-  "$KREL" "$KV" "$APK_VER" "$SHORT" "$LTO" > "$STAGE/info.txt"
+printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nSNAPSHOT_SHA=%s\nCOMMIT_TS=%s\nLTO=%s\n' \
+  "$KREL" "$KV" "$APK_VER" "$SHORT" "$CTIME" "$LTO" > "$STAGE/info.txt"
 log "建置完成：$KREL／apk $APK_VER"
