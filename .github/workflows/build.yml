@@ -9,6 +9,10 @@ on:
         type: choice
         options: [full, thin, thin-dist, none]
         default: thin
+      apk_rev:
+        description: 'apk 套件修訂號（同一快照重建時改大，例如 2；留空＝1）'
+        type: string
+        default: ''
   # apk 為主分支：每 3 小時檢查 zen1th 快照是否有新版本；未變即跳過，
   # 避免對同一版本重跑一次幾個小時的內核編譯。
   schedule:
@@ -153,6 +157,7 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         env:
           ZEN1TH_LTO: ${{ inputs.lto || 'thin' }}
+          APK_REV: ${{ inputs.apk_rev }}
         run: |
           set -euo pipefail
           JOBS=$(nproc) ZEN1TH_LTO="$ZEN1TH_LTO" sh /home/builder-meta/ci/build-apk.sh \
