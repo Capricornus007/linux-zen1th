@@ -1,0 +1,148 @@
+#!/bin/sh
+# 建置 linux-zen1th 核心並整理成 apk 打包用的 staging 目錄。
+#
+# 用法：build-apk.sh <meta-dir> <kernel-src> <zfs-src> <stage-root>
+#   meta-dir   ：master 分支檢出（config/、ci/）
+#   kernel-src ：zen1th 快照（已 clone 的 git 樹）
+#   zfs-src    ：已解壓的 OpenZFS master（尚未套 ci/zfs/*.patch）
+#   stage-root ：輸出 staging（img/、mods/、info.txt）
+#
+# 這支腳本只做「建置＋ staging」，不呼叫 apk mkpkg；
+# 打包與簽章在 pack-apk.sh（以 root 執行，確保包內檔案 root:root）。
+set -eu
+
+META=${1:?meta-dir}
+KSRC=${2:?kernel-src}
+ZFSRC=${3:?zfs-src}
+STAGE=${4:?stage-root}
+JOBS=${JOBS:-$(nproc)}
+LTO=${ZEN1TH_LTO:-full}
+LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
+
+log() { echo "=== [$(date -u +%H:%M:%S)] $* ==="; }
+fail() { echo "ERROR: $*" >&2; exit 1; }
+
+cd "$KSRC"
+log "zen1th 快照 $(git rev-parse HEAD)"
+SHORT=$(git rev-parse --short=12 HEAD)
+# 核心 release 與 pacman 分支同源（localversion.20-pkgname 加上 -zen1th.g<sha>）
+echo "${LOCALVERSION}.g${SHORT}" > localversion.20-pkgname
+
+log "config：baseconfig + localmodconfig + keep.fragment + znver3 + LTO=$LTO"
+cp "$META/config/zen1th-x86_64.baseconfig" .config
+make LLVM=1 LSMOD="$META/ci/lsmod.list" localmodconfig
+while IFS= read -r line; do
+  case "$line" in
+    CONFIG_*=y)  opt=${line#CONFIG_}; opt=${opt%%=y}; scripts/config -e "$opt";;
+    CONFIG_*=m)  opt=${line#CONFIG_}; opt=${opt%%=m}; scripts/config -m "$opt";;
+    '# CONFIG_'*' is not set') opt=${line#'# CONFIG_'}; opt=${opt%% is not set}; scripts/config -d "$opt";;
+  esac
+done < "$META/config/keep.fragment"
+scripts/config -d X86_NATIVE_CPU -d MZEN4 -e MZEN3
+scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
+case "$LTO" in
+  full)      scripts/config -e LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
+  thin)      scripts/config -e LTO_CLANG_THIN     -d LTO_CLANG_FULL -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
+  thin-dist) scripts/config -e LTO_CLANG_THIN_DIST -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_NONE;;
+  none)      scripts/config -e LTO_NONE          -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST;;
+  *) fail "ZEN1TH_LTO 只能是 full|thin|thin-dist|none（收到：$LTO）";;
+esac
+scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
+make LLVM=1 olddefconfig
+
+KREL=$(make -s kernelrelease)
+KV=$(make -s kernelversion)
+echo "kernelrelease=$KREL"
+echo "kernelversion=$KV"
+
+log "Spleen 英數字形自檢（英數＝Spleen、CJK＝cjktty Unifont）"
+python3 "$META/ci/fonts/merge-spleen.py" --check \
+  lib/fonts/font_cjk_16x16.h lib/fonts/font_cjk_32x32.h \
+  "$META/ci/fonts/spleen-8x16.bdf" "$META/ci/fonts/spleen-16x32.bdf" \
+  || fail "Spleen 字形自檢失敗"
+
+log "OpenZFS master → 核心內建（--enable-linux-builtin + copy-builtin）"
+cd "$ZFSRC"
+for p in "$META"/ci/zfs/*.patch; do
+  if patch -Np1 -R --dry-run -s < "$p" >/dev/null 2>&1; then
+    echo "ZFS 補丁已套用：$(basename "$p")"
+  else
+    echo "套用 ZFS 補丁：$(basename "$p")"
+    patch -Np1 < "$p" || fail "ZFS 補丁套用失敗：$p"
+  fi
+done
+sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
+./autogen.sh
+log "核心樹 modules_prepare（OpenZFS configure 需要已準備好的標頭與 scripts）"
+(cd "$KSRC" && make -j"$JOBS" LLVM=1 modules_prepare)
+log "OpenZFS configure（--with-config=kernel --enable-linux-builtin）"
+KERNEL_LLVM=1 ./configure \
+  --with-config=kernel \
+  --with-linux="$KSRC" --with-linux-obj="$KSRC" \
+  --enable-linux-builtin \
+  --prefix=/usr --sysconfdir=/etc --localstatedir=/var
+./copy-builtin "$KSRC"
+
+cd "$KSRC"
+scripts/config -e ZFS -d ZFS_DEBUG -d ZFS_INJECT_POINTS
+make LLVM=1 olddefconfig
+
+log "config 自檢（開機硬項、LTO 模式、PCSPKR 停用、ZFS 內建）"
+check_cfg() {
+  grep -qxF "$1" .config || fail "config 自檢失敗：$1"
+}
+for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS=y \
+         CONFIG_BPF_SYSCALL=y CONFIG_DEBUG_INFO_BTF=y CONFIG_TUN=m \
+         CONFIG_MZEN3=y CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y \
+         CONFIG_CC_IS_CLANG=y CONFIG_LD_IS_LLD=y CONFIG_LTO=y \
+         CONFIG_SCHED_BORE=y CONFIG_DRM_AMDGPU=m \
+         CONFIG_RTW89_8852AE=m CONFIG_IKCONFIG=y \
+         CONFIG_USB_NET_DRIVERS=m CONFIG_USB_USBNET=m CONFIG_USB_NET_CDCETHER=m \
+         CONFIG_USB_NET_CDC_NCM=m CONFIG_USB_NET_CDC_MBIM=m CONFIG_USB_NET_RNDIS_HOST=m \
+         'CONFIG_DEFAULT_TCP_CONG="bbr"' CONFIG_FONT_CJK_16x16=y CONFIG_FONT_CJK_32x32=y \
+         CONFIG_ZFS=y; do
+  check_cfg "$o"
+done
+case "$LTO" in
+  full)      check_cfg CONFIG_LTO_CLANG_FULL=y;;
+  thin)      check_cfg CONFIG_LTO_CLANG_THIN=y;;
+  thin-dist) check_cfg CONFIG_LTO_CLANG_THIN_DIST=y;;
+  none)      check_cfg CONFIG_LTO_NONE=y;;
+esac
+for o in '# CONFIG_PCSPKR_PLATFORM is not set' \
+         '# CONFIG_INPUT_PCSPKR is not set' \
+         '# CONFIG_SND_PCSP is not set'; do
+  check_cfg "$o"
+done
+grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 znver3 映射"
+
+log "編譯核心（LLVM=1 clang + lld + LTO=$LTO + KCFLAGS=-O3）"
+make -j"$JOBS" LLVM=1 KCFLAGS=-O3
+
+log "產物自檢（ZFS 內建符號）"
+grep -q ' zfs_init$' System.map || fail "System.map 找不到 zfs_init（ZFS 沒編進核心）"
+
+log "安裝 staging（image／modules）"
+rm -rf "$STAGE"
+mkdir -p "$STAGE/img/boot" "$STAGE/mods"
+install -D -m644 arch/x86/boot/bzImage "$STAGE/img/boot/vmlinuz-$KREL"
+install -D -m644 System.map "$STAGE/img/boot/System.map-$KREL"
+install -D -m600 .config "$STAGE/img/boot/config-$KREL"
+make INSTALL_MOD_PATH="$STAGE/mods" INSTALL_MOD_STRIP=1 modules_install
+rm -f "$STAGE/mods/lib/modules/$KREL/build" "$STAGE/mods/lib/modules/$KREL/source"
+rm -rf "$STAGE/mods/lib/modules/$KREL/extra"
+
+log "staging 自檢"
+[ -s "$STAGE/img/boot/vmlinuz-$KREL" ] || fail "缺 vmlinuz-$KREL"
+[ -s "$STAGE/img/boot/config-$KREL" ] || fail "缺 config-$KREL"
+[ -s "$STAGE/mods/lib/modules/$KREL/modules.dep" ] || fail "缺 modules.dep"
+if find "$STAGE/mods" \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit | grep -q .; then
+  fail "modules 內仍有 pcspkr／snd-pcsp"
+fi
+
+# apk 版本：kernelversion + next 日期 + 快照 sha（apk 語法不允許 '-' 與任意字串）
+APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "$SHORT" "${APK_REV:-1}")
+echo "apk_version=$APK_VER"
+printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nSNAPSHOT_SHA=%s\nLTO=%s\n' \
+  "$KREL" "$KV" "$APK_VER" "$SHORT" "$LTO" > "$STAGE/info.txt"
+log "建置完成：$KREL／apk $APK_VER"
