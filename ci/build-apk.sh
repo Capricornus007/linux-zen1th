@@ -112,11 +112,14 @@ case "$LTO" in
   thin-dist) check_cfg CONFIG_LTO_CLANG_THIN_DIST=y;;
   none)      check_cfg CONFIG_LTO_NONE=y;;
 esac
-for o in '# CONFIG_PCSPKR_PLATFORM is not set' \
-         '# CONFIG_INPUT_PCSPKR is not set' \
-         '# CONFIG_SND_PCSP is not set'; do
-  check_cfg "$o"
+# 停用的選項在 .config 可能整行不出現（依賴被關時 Kconfig 可能省略），
+# 所以檢查「沒有 CONFIG_X=y/m」而不是硬找 not set 行。
+for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP; do
+  if grep -qE "^CONFIG_${o}=" .config; then
+    fail "config 自檢失敗：CONFIG_${o} 應停用"
+  fi
 done
+echo "PCSPKR 相關 .config："; grep -E 'PCSPKR|SND_PCSP' .config || true
 grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 znver3 映射"
 
 log "編譯核心（LLVM=1 clang + lld + LTO=$LTO + KCFLAGS=-O3）"
