@@ -1,4 +1,4 @@
-name: build（makepkg → release linux-zen1th）
+name: build（makepkg → release linux-zen1th，pacman 分支）
 on:
   repository_dispatch:
     types: [integration-ready]
@@ -69,6 +69,10 @@ jobs:
           # 這個 step 與 makepkg 同 job 但 container 全域，直接帶 token clone。
           git clone -q --branch zen1th "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /home/builder/src
           git -C /home/builder/src remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          # 2026-12-23：master 改為 apk 主分支後，zen1th 快照不再放 PKGBUILD；
+          # pacman 分支的 PKGBUILD 由本分支注入到 makepkg 目錄。
+          git clone -q --branch pacman "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /home/builder/meta
+          cp /home/builder/meta/pkgbuild/PKGBUILD /home/builder/src/PKGBUILD
           chown -R builder:builder /home/builder/src
       - name: git 憑證改寫（private 倉）
         if: steps.check.outputs.skip != 'true'
@@ -196,7 +200,7 @@ jobs:
             /home/builder/src/deploy/zen1th.files
             /home/builder/src/deploy/linux-zen1th-*.pkg.tar.zst
             /home/builder/src/SHA256SUMS-kernel
-          make_latest: true
+          make_latest: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: 清理 zen1th-repo 旧资源（只留最新一組 + DB）
