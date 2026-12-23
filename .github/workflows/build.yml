@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: archlinux/archlinux:latest
+      # FullLTO 連結吃記憶體，需要特權才能在 runner 上 swapon 加 swap
+      options: --privileged
     timeout-minutes: 360
     steps:
       - name: 系統準備（archlinux 容器＋apk-tools-static）
@@ -65,6 +67,23 @@ jobs:
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: 增加 swap（FullLTO 連結避免 16GB runner OOM）
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          if [ -n "$(swapon --show --noheadings)" ]; then swapon --show; free -h; exit 0; fi
+          for f in /__w/swapfile /home/swapfile /swapfile; do
+            dir=$(dirname "$f")
+            [ -d "$dir" ] || continue
+            if fallocate -l 32G "$f" 2>/dev/null && chmod 600 "$f" && mkswap "$f" >/dev/null && swapon "$f"; then
+              echo "swap 已啟用：$f"
+              swapon --show; free -h
+              exit 0
+            fi
+            rm -f "$f"
+          done
+          echo "::error::無法建立 swap（swapon 不允許）"
+          exit 1
       - name: 取 master（建置腳本/config）與 zen1th 快照
         if: steps.check.outputs.skip != 'true'
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
