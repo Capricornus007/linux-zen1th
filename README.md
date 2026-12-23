@@ -1,8 +1,8 @@
 # linux-zen1th
 
 自用的最尖端內核：**linux-next 尖端 ⊕ BORE(CachyOS) ⊕ zen-kernel ⊕ xanmod ⊕ lily(archlinuxcn) ⊕ cjktty**，
-編譯工具鏈 **clang + lld + LTO（`LLVM=1`）**（可用 `ZEN1TH_LTO=full|thin|thin-dist|none` 選擇，預設 ThinLTO；
-FullLTO 已實作但 GitHub 免費 16GB runner 連結時 OOM（Error 137），見下方「已知代價」）；
+編譯工具鏈 **clang + lld + LTO（`LLVM=1`）**（可用 `ZEN1TH_LTO=full|thin|thin-dist|none` 選擇，CI 預設 ThinLTO；
+FullLTO 已在 GitHub 免費 16GB runner 搭配 32GB swap file 建置成功，數字見下方「已知代價」）；
 編譯目標 **znver3**（本機 xiaoxin：Ryzen 5 5600U／Zen 3），模組按本機硬件精簡（localmodconfig + keep.fragment）。
 CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，編出來的內核在本機可能直接非法指令。
 主控台字型：**CJK = cjktty 的 Unifont**（16x16／32x32），**英數＝Spleen 2.3.0**
@@ -53,7 +53,8 @@ CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，
    - 下載 OpenZFS master tarball（跟最新，不固定 commit）。
    - `ci/build-apk.sh`：baseconfig → localmodconfig → keep.fragment → znver3 → LTO 模式 → olddefconfig；
      Spleen 字形自檢；OpenZFS 套四個補丁、`configure --with-config=kernel --enable-linux-builtin`、
-     `./copy-builtin`；`CONFIG_ZFS=y` 後 `make LLVM=1 KCFLAGS=-O3`。
+     `./copy-builtin`；`CONFIG_ZFS=y` 後分段執行 `make LLVM=1 KCFLAGS=-O3 vmlinux` → `modules` → `bzImage`
+     （避免 FullLTO 連結時其他編譯同時吃記憶體）。
    - `ci/pack-apk.sh`：打出 `linux-zen1th-<apkver>.apk`（vmlinuz／System.map／config）、
      `linux-zen1th-modules-<apkver>.apk`（模組，depends 精確鎖同版本）與
      `linux-zen1th-headers-<apkver>.apk`（`/usr/src/linux-headers-<krel>/`＋`/lib/modules/<krel>/build`，
@@ -83,13 +84,20 @@ pacman 分支的 `pkgver()` 同樣由核心 release 推導（`7.4.0.xanmod2.next
 
 ## 已知代價（誠實記錄）
 
-- FullLTO 吃記憶體與時間，比 ThinLTO 久很多；2026-12-23 實測 GitHub 16GB runner 兩次 OOM（Error 137：
-  run 51247569894 在 `LD vmlinux.o`、run 51256195850 在 `LD [M] amdgpu.o`）。
-  第二次雖已加 `--lto-partitions=16`，但 workflow 的 swap 步驟看到 runner 自帶 3GB zram swap 就跳過，
-  沒有真的加 swap。現已改為「總 swap < 32GB 就依可用空間建立 swap file（優先 /mnt，至少留 6GB
-  給建置，上限 32GB）」並加回 `--privileged`；建置改成先 `make vmlinux` 再 `make modules`，
-  避免 FullLTO 連結時其他編譯同時吃記憶體。
-  CI 預設仍 ThinLTO，workflow 的 `lto` 輸入可選 `full`／`thin`／`thin-dist`／`none`。
+- FullLTO 吃記憶體與時間，比 ThinLTO 久很多：
+  - 失敗紀錄：run 51247569894 在 `LD vmlinux.o` 被 OOM 殺（Error 137）；run 51256195850
+    在 `LD [M] amdgpu.o` 被 OOM 殺（swap 步驟當時看到 runner 自帶 3GB zram swap 就跳過）。
+  - 修正：workflow 改為「總 swap < 32GB 就依可用空間建立 swap file（優先 /mnt → /__w → /home → /，
+    至少留 6GB 給建置，上限 32GB）」並加回 `--privileged`；建置改成先 `vmlinux` 再 `modules` 再 `bzImage`。
+  - 2026-12-23 實測（run 51312222632）：swap 3G zram ＋ `/__w/swapfile` 32G＝34Gi；
+    10:44:29Z 開始建置、11:03:06Z 進行 `LD vmlinux.o`、11:40:39Z `bzImage is ready`、11:41:01Z 打包完成，
+    產物 `linux-zen1th-…-r1.apk` 24,124,167 bytes／`-modules` 21,343,553 bytes／`-headers` 17,197,003 bytes。
+    前一次 run 51300319416 其實已編完 FullLTO 的 vmlinux 與 modules，只因為分段後漏掉 `bzImage` 目標而失敗，
+    已在 commit 0633ba7ee 補上。
+  - CI 預設仍 ThinLTO，workflow 的 `lto` 輸入可選 `full`／`thin`／`thin-dist`／`none`。
+- 用 `linux-zen1th-headers` 編譯外部模組時，內附的 `tools/objtool/objtool` 是在 Arch CI 容器編的，
+  動態相依 `libxxhash.so.0`（以及 libelf／libsframe／libz／libzstd）；xiaoxin 已從源碼（xxHash 0.8.4，
+  `-O3 -march=znver3`）編好 `libxxhash-0.8.4-r0.apk` 安裝在 `/usr/lib/libxxhash.so.0`。
 - BORE/zen/xanmod 合併區（kernel/sched、Kconfig、mm/）有衝突風險：merge-bot 會紅，
   修復＝在整合分支上手動解一次。
 - OpenZFS 跟 master 最新：API 漂移時 `ci/zfs/` 四個補丁可能要更新，建置會紅提醒。
