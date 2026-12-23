@@ -17,6 +17,10 @@ _RepoOwner=Capricornus007
 _integration_branch=zen1th
 _localversion=-zen1th
 _zfsdir=zfs-master
+# 僅供 makepkg lint 靜態展開（libmakepkg 的 extract_function_variable 會 eval
+# package_* 裡的 provides 行，讀不到函式內才從 META 算出的 zver）。
+# 實際套件 provides 由 package_linux-zen1th-zfs() 從 OpenZFS META 動態填入。
+_zfsver=2.4.99
 pkgver=0.r0.g0000000
 pkgrel=1
 pkgdesc="The Linux -next kernel with BORE, Zen, XanMod and cjktty optimizations; znver3, hw-trimmed"
@@ -137,6 +141,10 @@ prepare() {
     none)      ltoopt=CONFIG_LTO_NONE=y;;
   esac
   grep -qx "$ltoopt" .config || { echo "config 自檢失敗：$ltoopt"; exit 1; }
+  # PC 喇叭（pcspkr）一律停用：使用者 2026-12-23 要求刪掉，不允許 olddefconfig 回選
+  for o in "# CONFIG_PCSPKR_PLATFORM is not set" "# CONFIG_INPUT_PCSPKR is not set" "# CONFIG_SND_PCSP is not set"; do
+    grep -qxF "$o" .config || { echo "config 自檢失敗（應停用）：$o"; exit 1; }
+  done
   # znver3 落地自檢（映射在 scripts/Makefile.x86，2026-11-26 上游重構後的新位置）
   grep -q 'march=znver3' scripts/Makefile.x86 || { echo "自檢失敗：scripts/Makefile.x86 無 znver3 映射"; exit 1; }
 }
@@ -179,6 +187,10 @@ package_linux-zen1th() {
   cd "$_srcname"
   local release; release=$(make -s kernelrelease)
   make INSTALL_MOD_PATH="$pkgdir" INSTALL_MOD_STRIP=1 modules_install
+  # PC 喇叭模組不許存在（使用者 2026-12-23 要求）；產物裡有就紅
+  if find "$pkgdir" \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit | grep -q .; then
+    echo "套件內仍有 pcspkr／snd-pcsp 模組"; exit 1
+  fi
   # 不用 make install：7.4 的 scripts/install.sh 走 arch/x86/boot/install.sh，
   # 產出「無版本後綴」的 boot/vmlinuz 且結尾試圖跑 LILO（run 42443660615 實測，
   # 自检找 vmlinuz-* 找不到直接紅）。bzImage 直接擺放、帶版本名，GRUB 路徑固定。
@@ -220,7 +232,7 @@ package_linux-zen1th-zfs() {
   [ -n "$zver" ] || { echo "讀不到 OpenZFS 版本（META）"; exit 1; }
   pkgdesc="OpenZFS $zver kernel modules for $pkgbase"
   depends=("$_pkgbase=$pkgver-$pkgrel")
-  provides=("zfs" "zfs-kmod=$zver")
+  provides=("zfs" "zfs-kmod=${zver:-$_zfsver}")
   conflicts=("zfs-kmod")
   install=ci/linux-zen1th-zfs.install
   cd "$_srcname"

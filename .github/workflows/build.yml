@@ -129,6 +129,11 @@ jobs:
           # 主控台字型（CJK = cjktty，英數 = Spleen 併入）
           grep -qx 'CONFIG_FONT_CJK_16x16=y' <<<"$cfgtext" || { echo "包內 config 缺 FONT_CJK_16x16"; exit 1; }
           grep -qx 'CONFIG_FONT_CJK_32x32=y' <<<"$cfgtext" || { echo "包內 config 缺 FONT_CJK_32x32"; exit 1; }
+          # PC 喇叭（pcspkr）必須停用且模組不得存在（2026-12-23 使用者要求）
+          for opt in '# CONFIG_PCSPKR_PLATFORM is not set' '# CONFIG_INPUT_PCSPKR is not set' '# CONFIG_SND_PCSP is not set'; do
+            grep -qxF "$opt" <<<"$cfgtext" || { echo "包內 config 應停用：$opt"; exit 1; }
+          done
+          if grep -qE 'pcspkr|snd-pcsp' <<<"$listing"; then echo "包內仍有 pcspkr／snd-pcsp 模組"; exit 1; fi
           # 手機 USB 網絡共享（realme 實測 cdc_ncm/cdc_ether）：父項與子項都要在，
           # 只有子項時 localmodconfig 會讓整組 USB net 消失（2026-11-08 實錘）。
           for opt in CONFIG_USB_NET_DRIVERS=m CONFIG_USB_USBNET=m \
