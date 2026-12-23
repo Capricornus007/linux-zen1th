@@ -103,7 +103,10 @@ for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS
          CONFIG_USB_NET_DRIVERS=m CONFIG_USB_USBNET=m CONFIG_USB_NET_CDCETHER=m \
          CONFIG_USB_NET_CDC_NCM=m CONFIG_USB_NET_CDC_MBIM=m CONFIG_USB_NET_RNDIS_HOST=m \
          'CONFIG_DEFAULT_TCP_CONG="bbr"' CONFIG_FONT_CJK_16x16=y CONFIG_FONT_CJK_32x32=y \
-         CONFIG_ZFS=y; do
+         CONFIG_ZFS=y \
+         CONFIG_DRM_NOUVEAU=m CONFIG_NLS_ISO8859_1=m CONFIG_NLS_UTF8=m \
+         CONFIG_VLAN_8021Q=m CONFIG_GARP=m CONFIG_MRP=m CONFIG_STP=m CONFIG_LLC=m \
+         CONFIG_MXM_WMI=m CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m; do
   check_cfg "$o"
 done
 case "$LTO" in
@@ -128,7 +131,7 @@ make -j"$JOBS" LLVM=1 KCFLAGS=-O3
 log "產物自檢（ZFS 內建符號）"
 grep -q ' zfs_init$' System.map || fail "System.map 找不到 zfs_init（ZFS 沒編進核心）"
 
-log "安裝 staging（image／modules）"
+log "安裝 staging（image／modules／headers）"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/img/boot" "$STAGE/mods"
 install -D -m644 arch/x86/boot/bzImage "$STAGE/img/boot/vmlinuz-$KREL"
@@ -138,6 +141,18 @@ make INSTALL_MOD_PATH="$STAGE/mods" INSTALL_MOD_STRIP=1 modules_install
 rm -f "$STAGE/mods/lib/modules/$KREL/build" "$STAGE/mods/lib/modules/$KREL/source"
 rm -rf "$STAGE/mods/lib/modules/$KREL/extra"
 
+# headers 套件：外部模組（nvidia 專有驅動等）編譯所需的最小完整樹。
+# 實測 xiaoxin 上編譯 hello.ko 的最小集合：include／scripts／arch/x86/include／
+# arch/x86/Makefile／tools/objtool／Makefile／.config／Module.symvers。
+HDR="$STAGE/hdr/usr/src/linux-headers-$KREL"
+mkdir -p "$HDR/arch/x86" "$HDR/tools" "$STAGE/hdr/lib/modules/$KREL"
+cp -a include scripts "$HDR/"
+cp -a arch/x86/include arch/x86/Makefile "$HDR/arch/x86/"
+cp -a tools/objtool "$HDR/tools/"
+cp -a Makefile .config Module.symvers "$HDR/"
+ln -sfn "/usr/src/linux-headers-$KREL" "$STAGE/hdr/lib/modules/$KREL/build"
+ln -sfn "/usr/src/linux-headers-$KREL" "$STAGE/hdr/lib/modules/$KREL/source"
+
 log "staging 自檢"
 [ -s "$STAGE/img/boot/vmlinuz-$KREL" ] || fail "缺 vmlinuz-$KREL"
 [ -s "$STAGE/img/boot/config-$KREL" ] || fail "缺 config-$KREL"
@@ -145,6 +160,10 @@ log "staging 自檢"
 if find "$STAGE/mods" \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit | grep -q .; then
   fail "modules 內仍有 pcspkr／snd-pcsp"
 fi
+[ -x "$HDR/scripts/mod/modpost" ] || fail "headers 缺 scripts/mod/modpost"
+[ -x "$HDR/tools/objtool/objtool" ] || fail "headers 缺 tools/objtool/objtool"
+[ -s "$HDR/Module.symvers" ] || fail "headers 缺 Module.symvers"
+[ -L "$STAGE/hdr/lib/modules/$KREL/build" ] || fail "headers 缺 build 符號連結"
 
 # apk 版本：kernelversion + next 日期 + 快照提交時間 + sha 十進位
 # （apk 語法不允許 '-' 與任意字串，GitHub release asset 不允許 '~'）

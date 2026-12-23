@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: archlinux/archlinux:latest
+      # FullLTO 連結吃記憶體，需要特權才能在 runner 上 swapon 加 swap
+      options: --privileged
     timeout-minutes: 360
     steps:
       - name: 系統準備（archlinux 容器＋apk-tools-static）
@@ -55,7 +57,7 @@ jobs:
           remote=$(curl -fsSL --max-time 30 \
             -H "Authorization: Bearer ${GITHUB_TOKEN}" \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/zen1th-apk-repo" \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["name"] for a in d.get("assets",[]) if a["name"].startswith("linux-zen1th-") and "-modules-" not in a["name"] and a["name"].endswith(".apk")), ""))' 2>/dev/null || true)
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((a["name"] for a in d.get("assets",[]) if a["name"].startswith("linux-zen1th-") and "-modules-" not in a["name"] and "-headers-" not in a["name"] and a["name"].endswith(".apk")), ""))' 2>/dev/null || true)
           head_sha=$(git ls-remote "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
                        refs/heads/zen1th 2>/dev/null | awk '{print substr($1,1,12)}' || true)
           sha_dec=""
@@ -67,6 +69,35 @@ jobs:
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: 增加 swap（FullLTO 連結避免 16GB runner OOM）
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          # 注意：runner 預設自带 3GB zram swap（/dev/zram0），不能「有 swap 就跳過」——
+          # run 51256195850 就是這樣只多了 3GB swap，結果在 LD [M] amdgpu.o 被 OOM 殺（Error 137）。
+          # 目標：總 swap 至少 32GB；安裝 pacman 套件后先清快取再建立 swap file。
+          cur_kb=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)
+          echo "目前 swap：$((cur_kb/1024)) MiB"
+          if [ "$cur_kb" -ge 33554432 ]; then
+            swapon --show; free -h; exit 0
+          fi
+          pacman -Scc --noconfirm >/dev/null 2>&1 || true
+          df -h / || true
+          for sz in 32G 16G 8G; do
+            for f in /__w/swapfile /home/swapfile /swapfile; do
+              dir=$(dirname "$f")
+              [ -d "$dir" ] || continue
+              if fallocate -l "$sz" "$f" 2>/dev/null && chmod 600 "$f" \
+                 && mkswap "$f" >/dev/null 2>&1 && swapon "$f" 2>/dev/null; then
+                echo "swap 已啟用：$f（$sz）"
+                swapon --show; free -h
+                exit 0
+              fi
+              rm -f "$f"
+            done
+          done
+          echo "::warning::無法建立額外 swap file（磁碟不足或 swapon 不允許），繼續編譯"
+          free -h
       - name: 取 master（建置腳本/config）與 zen1th 快照
         if: steps.check.outputs.skip != 'true'
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
@@ -121,7 +152,10 @@ jobs:
           [ -s "$cfg" ] || { echo "缺 config-$KERNEL_RELEASE"; exit 1; }
           for opt in CONFIG_CC_IS_CLANG=y CONFIG_LD_IS_LLD=y CONFIG_LTO=y \
                      CONFIG_MZEN3=y CONFIG_SCHED_BORE=y CONFIG_ZFS=y \
-                     CONFIG_FONT_CJK_16x16=y CONFIG_FONT_CJK_32x32=y; do
+                     CONFIG_FONT_CJK_16x16=y CONFIG_FONT_CJK_32x32=y \
+                     CONFIG_DRM_NOUVEAU=m CONFIG_NLS_ISO8859_1=m CONFIG_NLS_UTF8=m \
+                     CONFIG_VLAN_8021Q=m CONFIG_GARP=m CONFIG_MRP=m CONFIG_STP=m CONFIG_LLC=m \
+                     CONFIG_MXM_WMI=m CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m; do
             grep -qxF "$opt" "$cfg" || { echo "包內 config 缺：$opt"; exit 1; }
           done
           # PCSPKR 相關必須全部停用（依賴被關時該行可能整個不存在，故查沒有 =y/=m）
@@ -140,6 +174,12 @@ jobs:
           if [ -n "$(find /home/builder-apk-stage/mods \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit)" ]; then
             echo "modules 內仍有 pcspkr／snd-pcsp 模組"; exit 1
           fi
+          # headers 套件自檢
+          hdr="/home/builder-apk-stage/hdr/usr/src/linux-headers-$KERNEL_RELEASE"
+          [ -x "$hdr/scripts/mod/modpost" ] || { echo "headers 缺 scripts/mod/modpost"; exit 1; }
+          [ -x "$hdr/tools/objtool/objtool" ] || { echo "headers 缺 tools/objtool/objtool"; exit 1; }
+          [ -s "$hdr/Module.symvers" ] || { echo "headers 缺 Module.symvers"; exit 1; }
+          [ -L "/home/builder-apk-stage/hdr/lib/modules/$KERNEL_RELEASE/build" ] || { echo "headers 缺 build 連結"; exit 1; }
           ls -l /home/builder-out/*.apk /home/builder-out/Packages.adb
           du -h /home/builder-out/*.apk | awk '{print $1, $2}'
       - name: SHA256SUMS-apk
@@ -157,7 +197,7 @@ jobs:
           name: zen1th apk repository（每 3 小时自动检查，只留最新核心）
           body: |
             linux-zen1th 自建 apk 倉庫（apk-tools v3；master＝apk 主分支）。
-            套件：`linux-zen1th`（vmlinuz／System.map／config）＋ `linux-zen1th-modules`（模組）；
+            套件：`linux-zen1th`（vmlinuz／System.map／config）＋ `linux-zen1th-modules`（模組）＋ `linux-zen1th-headers`（外部模組編譯用）；
             ZFS 已內建（CONFIG_ZFS=y），不需要 zfs-kmod。
             xiaoxin 的 `/etc/apk/repositories` 加：
             ```
@@ -179,11 +219,12 @@ jobs:
           . /home/builder-apk-stage/info.txt
           KEEP="linux-zen1th-$APK_VERSION.apk"
           KEEPM="linux-zen1th-modules-$APK_VERSION.apk"
+          KEEPH="linux-zen1th-headers-$APK_VERSION.apk"
           ASSETS=$(gh api repos/${GITHUB_REPOSITORY}/releases/tags/zen1th-apk-repo \
                        --jq '.assets[].name') || { echo "::error::列舉 zen1th-apk-repo assets 失敗"; exit 1; }
           for a in $ASSETS; do
             case "$a" in
-              "$KEEP"|"$KEEPM"|Packages.adb|SHA256SUMS-apk) ;;
+              "$KEEP"|"$KEEPM"|"$KEEPH"|Packages.adb|SHA256SUMS-apk) ;;
               *) gh release delete-asset zen1th-apk-repo "$a" --repo "${GITHUB_REPOSITORY}" -y \
                    || { echo "::error::刪舊 asset 失敗：$a"; exit 1; }
                  echo "删旧 $a" ;;
@@ -203,6 +244,7 @@ jobs:
           python3 /home/builder-meta/ci/release-manage.py archive "$TAG" \
             "linux-zen1th-${APK_VERSION}.apk" \
             "linux-zen1th-modules-${APK_VERSION}.apk" \
+            "linux-zen1th-headers-${APK_VERSION}.apk" \
             Packages.adb SHA256SUMS-apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
