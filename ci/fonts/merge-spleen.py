@@ -29,6 +29,16 @@ import sys
 CELLS = 131072
 RESERVED = (256, 512)
 CJK_SAMPLE = 0x4E2D  # 中: must stay non-blank (cjktty data intact)
+# Ranges owned by the cjktty CJK data. Spleen must not contain any of these;
+# if it ever does, the script stops instead of overwriting CJK cells.
+CJK_RANGES = (
+    (0x2E80, 0x9FFF),    # CJK radicals, kana, bopomofo, CJK unified ideographs
+    (0xAC00, 0xD7AF),    # Hangul syllables
+    (0xF900, 0xFAFF),    # CJK compatibility ideographs
+    (0xFE30, 0xFE4F),    # CJK compatibility forms
+    (0xFF00, 0xFFEF),    # halfwidth/fullwidth forms
+    (0x20000, 0x2FFFF),  # CJK extension B+
+)
 
 
 def die(msg):
@@ -138,6 +148,36 @@ def check_spleen(data, cell_size, spleens):
     return bad
 
 
+def check_cjk_ranges(spleens):
+    overlap = [cp for cp in sorted(spleens)
+               if any(lo <= cp <= hi for lo, hi in CJK_RANGES)]
+    if overlap:
+        die("Spleen contains CJK codepoints %s; refusing to overwrite CJK cells"
+            % ", ".join("U+%04X" % cp for cp in overlap[:10]))
+
+
+def check_only_spleen_changed(before, after, cell_size, spleens):
+    """Verify the merge changed exactly the Spleen cells and nothing else."""
+    targets = set()
+    for cp in spleens:
+        if cp > 0xFFFF:
+            continue
+        cell = cell_for(cp)
+        targets.add(cell)
+        if cp > 0xFF:
+            targets.add(cell + 1)
+    changed = 0
+    for cell in range(CELLS):
+        off = cell * cell_size
+        if before[off:off + cell_size] == after[off:off + cell_size]:
+            continue
+        changed += 1
+        if cell not in targets:
+            die("cell %d changed but is not a Spleen cell "
+                "(refusing to touch CJK/non-Spleen data)" % cell)
+    return changed
+
+
 def format_cell(cell):
     lines = []
     for i in range(0, len(cell), 16):
@@ -177,7 +217,10 @@ def main():
     f16, f32, b16, b32 = args
     s16 = parse_bdf(b16, 8, 16)
     s32 = parse_bdf(b32, 16, 32)
-    print("spleen-8x16: %d glyphs, spleen-16x32: %d glyphs" % (len(s16), len(s32)))
+    check_cjk_ranges(s16)
+    check_cjk_ranges(s32)
+    print("spleen-8x16: %d glyphs, spleen-16x32: %d glyphs (no CJK codepoints)"
+          % (len(s16), len(s32)))
     for path, cell_size, sp in ((f16, 16, s16), (f32, 64, s32)):
         data = parse_h(path)
         check_layout(path, data, cell_size)
@@ -188,9 +231,12 @@ def main():
                     % (path, len(bad), bad[0]))
             print("OK %s: all %d Spleen glyphs present" % (path, len(sp)))
         else:
+            before = bytes(data)
             n = apply_spleen(data, cell_size, sp)
+            changed = check_only_spleen_changed(before, data, cell_size, sp)
             write_h(path, data, cell_size)
-            print("merged %s: %d Spleen glyphs" % (path, n))
+            print("merged %s: %d Spleen glyphs (%d cells changed, only Spleen cells)"
+                  % (path, n, changed))
     if check:
         print("OK: Spleen glyphs verified")
 

@@ -2,10 +2,10 @@
 # linux-zen1th —— 一切去尖端：
 #   基座 = linux-next（torvalds next 尖端，merge-bot 每日合入；補丁全部已合入整合分支）
 #   ⊕ BORE（CachyOS sched 補丁）⊕ zen-kernel ⊕ xanmod ⊕ cjktty
-#   編譯工具鏈 = clang + lld + ThinLTO（LLVM=1；取代 GCC -O3）
+#   編譯工具鏈 = clang + lld + LTO（LLVM=1；預設 FullLTO，可用 ZEN1TH_LTO 選 thin／thin-dist／none）
 #   主控台字型：CJK = cjktty 的 Unifont（16x16／32x32），英數 = Spleen
 #                 （merge-bot 用 ci/fonts/merge-spleen.py 併入，prepare 再自檢）
-#   外加 ZFS 核心模組（OpenZFS + Linux 7.4 適配補丁，獨立 split 套件）
+#   外加 ZFS 核心模組（OpenZFS master + Linux 7.4 適配補丁，獨立 split 套件）
 #   編譯目標 znver3（用戶 CPU：Ryzen 5 5600U / Zen 3，2026-11-09 定案；
 #                     lfs-pacman 的 91 包 64/32 位也是同一個目標）
 #   模組精簡 = localmodconfig（ci/lsmod.list）＋ config/keep.fragment 硬需求補回
@@ -15,9 +15,8 @@ pkgbase=$_pkgbase
 pkgname=("$_pkgbase" "$_pkgbase-headers" "$_pkgbase-zfs")
 _RepoOwner=Capricornus007
 _integration_branch=zen1th
-_zfscommit=085295464d51469991162079372b26e5214a1466
-_zfsver=2.4.99
-_zfsdir="zfs-${_zfscommit}"
+_localversion=-zen1th
+_zfsdir=zfs-master
 pkgver=0.r0.g0000000
 pkgrel=1
 pkgdesc="The Linux -next kernel with BORE, Zen, XanMod and cjktty optimizations; znver3, hw-trimmed"
@@ -29,28 +28,41 @@ makedepends=(git bc flex bison openssl python perl rsync cpio kmod zstd
 options=(!debug)
 source=(
   "git+https://github.com/$_RepoOwner/linux-zen1th.git#branch=$_integration_branch"
-  # OpenZFS 指定 commit（2.4.99 master，ci/zfs 補丁即針對此版測試）
-  "zfs-${_zfscommit}.tar.gz::https://github.com/openzfs/zfs/archive/${_zfscommit}.tar.gz"
+  # OpenZFS 上游 master（跟最新；ci/zfs 四個補丁套用於目前 master，漂移就讓 build 紅）
+  "zfs-master.tar.gz::https://github.com/openzfs/zfs/archive/refs/heads/master.tar.gz"
 )
-sha256sums=('SKIP'
-            '455324fde4380e6f0f6652a820414f6bb6b1757ca00085b0f0ff61f38302cc88')
+sha256sums=('SKIP' 'SKIP')
 _srcname=linux-zen1th
 
 pkgver() {
   cd "$srcdir/$_srcname"
+  # 版本統一：套件 pkgver ＝ 核心 release（KERNELVERSION＋localversion*）＋.g<快照sha>。
+  # pacman 的 pkgver 不允許 '-'，所以把核心 release 的 '-' 全換成 '.'；
+  # 例如 kernel release 7.4.0-xanmod2-next-20261221-zen1th.g89e22e01706e
+  #      → pkgver            7.4.0.xanmod2.next.20261221.zen1th.g89e22e01706e。
+  # prepare() 會把同一字串（差 '-'→'.'）寫進 localversion.20-pkgname 並回頭自檢。
   # zen1th 是無上游歷史的快照分支（見 merge-bot.yml：整包推 next 史會 500），
-  # describe/rev-list --count 都失去意義。版本用「核心版本.r<UTC日期>.g<快照sha>」：
-  # 每日構建自然遞增、跨快照鏈重開也單調，pacman 升級排序安全。
-  # .scm_version 存整合時的真實 next commit（追溯用，不進版本號）。
-  local kv
-  kv=$(make -s kernelversion | tr -d '-')
-  printf '%s.r%s.g%s' "$kv" "$(date -u +%Y%m%d)" "$(git rev-parse --short HEAD)"
+  # 版本不靠 git describe；快照 sha 確保同一天重建仍可遞增排序。
+  local kv lv f rel
+  kv=$(make -s kernelversion 2>/dev/null | tr -d '\n' || true)
+  if [ -z "$kv" ]; then
+    kv=$(awk '/^VERSION =/{v=$3} /^PATCHLEVEL =/{p=$3} /^SUBLEVEL =/{s=$3} /^EXTRAVERSION =/{e=$3} END{print v"."p"."s e}' Makefile)
+  fi
+  lv=""
+  for f in $(LC_ALL=C ls localversion* 2>/dev/null || true); do
+    case "$f" in localversion.*pkgname*) continue;; esac
+    lv="$lv$(cat "$f")"
+  done
+  lv="$lv${_localversion}.g$(git rev-parse --short=12 HEAD)"
+  rel="${kv}${lv}"
+  printf '%s' "$(printf '%s' "$rel" | tr '-' '.')"
 }
 
 prepare() {
   cd "$_srcname"
   echo "=== zen1th prepare @ $(git rev-parse --short HEAD) ==="
-  echo "-zen1th" > localversion.20-pkgname
+  # 核心 release 與套件 pkgver 同源（只有 '-' vs '.' 的差異，pacman 限制）
+  echo "${_localversion}.g$(git rev-parse --short=12 HEAD)" > localversion.20-pkgname
 
   echo "--- config：用戶機底 + localmodconfig 精簡 + KEEP 補回 + znver3 ---"
   cp config/zen1th-x86_64.baseconfig .config
@@ -76,12 +88,26 @@ prepare() {
   # 所以用官方支援的 KCFLAGS（top Makefile:1224 `KBUILD_CFLAGS += $(KCFLAGS)`
   # 排在 CONFIG 的 -O2 之後，會蓋過去），見 build()。
   scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
-  # 2026-12-22：改 clang + lld + ThinLTO（LLVM=1）。LTO 選項只有 LTO_CLANG_*，
-  # GCC 工具鏈下 olddefconfig 會落回 LTO_NONE；現在顯式打開 ThinLTO（建置快、
-  # 記憶體低於 FullLTO，本機實測編譯與開機正常）。
-  scripts/config -e LTO_CLANG_THIN -d LTO_NONE -d LTO_CLANG_FULL
+  # 2026-12-22：改 clang + lld + LTO（LLVM=1）。7.4 上游只有 Clang LTO
+  # （LTO_NONE／LTO_CLANG_FULL／LTO_CLANG_THIN／LTO_CLANG_THIN_DIST），沒有 GCC LTO。
+  # 預設 FullLTO（ZEN1TH_LTO=full）；可用 thin／thin-dist／none 切換。
+  local lto="${ZEN1TH_LTO:-full}"
+  echo "--- LTO 模式：$lto ---"
+  case "$lto" in
+    full)      scripts/config -e LTO_CLANG_FULL    -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
+    thin)      scripts/config -e LTO_CLANG_THIN    -d LTO_CLANG_FULL -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
+    thin-dist) scripts/config -e LTO_CLANG_THIN_DIST -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_NONE;;
+    none)      scripts/config -e LTO_NONE         -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST;;
+    *) echo "ZEN1TH_LTO 只能是 full|thin|thin-dist|none（收到：$lto）"; exit 1;;
+  esac
   scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
   make LLVM=1 olddefconfig
+
+  # 版本統一自檢：pacman pkgver 必須等於核心 release（'-'→'.'）
+  local krel
+  krel=$(make -s kernelrelease)
+  [ "$(printf '%s' "$krel" | tr '-' '.')" = "$pkgver" ] \
+    || { echo "版本號不一致：kernelrelease=$krel pkgver=$pkgver"; exit 1; }
 
   echo "--- Spleen 英數字形自檢（英數＝Spleen、CJK＝cjktty Unifont）---"
   python3 ci/fonts/merge-spleen.py --check \
@@ -94,7 +120,7 @@ prepare() {
   for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS=y \
            CONFIG_BPF_SYSCALL=y CONFIG_DEBUG_INFO_BTF=y "CONFIG_TUN=m" \
            CONFIG_MZEN3=y CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y \
-           CONFIG_CC_IS_CLANG=y CONFIG_LD_IS_LLD=y CONFIG_LTO_CLANG_THIN=y \
+           CONFIG_CC_IS_CLANG=y CONFIG_LD_IS_LLD=y CONFIG_LTO=y \
            CONFIG_SCHED_BORE=y CONFIG_DRM_AMDGPU=m \
            CONFIG_RTW89_8852AE=m CONFIG_IKCONFIG=y \
            CONFIG_USB_NET_DRIVERS=m CONFIG_USB_USBNET=m CONFIG_USB_NET_CDCETHER=m \
@@ -102,6 +128,15 @@ prepare() {
            "CONFIG_DEFAULT_TCP_CONG=\"bbr\"" CONFIG_FONT_CJK_16x16=y CONFIG_FONT_CJK_32x32=y; do
     grep -qx "$o" .config || { echo "config 自檢失敗：$o"; exit 1; }
   done
+  # 本次選擇的 LTO 模式必須真的在 .config
+  local ltoopt
+  case "$lto" in
+    full)      ltoopt=CONFIG_LTO_CLANG_FULL=y;;
+    thin)      ltoopt=CONFIG_LTO_CLANG_THIN=y;;
+    thin-dist) ltoopt=CONFIG_LTO_CLANG_THIN_DIST=y;;
+    none)      ltoopt=CONFIG_LTO_NONE=y;;
+  esac
+  grep -qx "$ltoopt" .config || { echo "config 自檢失敗：$ltoopt"; exit 1; }
   # znver3 落地自檢（映射在 scripts/Makefile.x86，2026-11-26 上游重構後的新位置）
   grep -q 'march=znver3' scripts/Makefile.x86 || { echo "自檢失敗：scripts/Makefile.x86 無 znver3 映射"; exit 1; }
 }
@@ -111,8 +146,12 @@ build() {
   # KCFLAGS 由 top Makefile 加在 KBUILD_CFLAGS 尾端，蓋掉 CONFIG 的 -O2。
   make -j"${JOBS:-4}" LLVM=1 KCFLAGS=-O3
 
-  echo "--- ZFS 核心模組（OpenZFS $_zfsver + Linux 7.4 適配補丁）---"
+  echo "--- ZFS 核心模組（OpenZFS master + Linux 7.4 適配補丁）---"
   cd "$srcdir/$_zfsdir"
+  local zver
+  zver=$(awk '/^Version:/{print $2; exit}' META)
+  [ -n "$zver" ] || { echo "讀不到 OpenZFS 版本（META）"; exit 1; }
+  echo "OpenZFS 版本：$zver"
   local p
   for p in "$srcdir/$_srcname"/ci/zfs/*.patch; do
     if patch -Np1 -R --dry-run -s < "$p" >/dev/null 2>&1; then
@@ -176,9 +215,12 @@ package_linux-zen1th-headers() {
 }
 
 package_linux-zen1th-zfs() {
-  pkgdesc="OpenZFS $_zfsver kernel modules for $pkgbase"
+  local zver
+  zver=$(awk '/^Version:/{print $2; exit}' "$srcdir/$_zfsdir/META")
+  [ -n "$zver" ] || { echo "讀不到 OpenZFS 版本（META）"; exit 1; }
+  pkgdesc="OpenZFS $zver kernel modules for $pkgbase"
   depends=("$_pkgbase=$pkgver-$pkgrel")
-  provides=("zfs" "zfs-kmod=$_zfsver")
+  provides=("zfs" "zfs-kmod=$zver")
   conflicts=("zfs-kmod")
   install=ci/linux-zen1th-zfs.install
   cd "$_srcname"
