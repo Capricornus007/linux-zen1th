@@ -8,7 +8,7 @@ on:
         description: 'LTO mode'
         type: choice
         options: [full, thin, thin-dist, none]
-        default: full
+        default: thin
   # 2026-11-25 用戶要求：zen1th 脫離自動構建倉（repo/current-repo），
   # 由本倉自己每 3 小時檢查 + 構建 + 發佈成 pacman 可直接吃的倉庫 release。
   # merge-bot 每輪整合會推 zen1th 快照分支；本 workflow 的「版本未變即跳過」
@@ -88,13 +88,13 @@ jobs:
       - name: makepkg
         if: steps.check.outputs.skip != 'true'
         env:
-          ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
+          ZEN1TH_LTO: ${{ inputs.lto || 'thin' }}
         run: |
           su builder -c "cd /home/builder/src && HOME=/home/builder JOBS=\$(nproc) ZEN1TH_LTO='${ZEN1TH_LTO}' makepkg -fs --noconfirm"
       - name: 產物自檢（收口：壞包就紅，不發假包）
         if: steps.check.outputs.skip != 'true'
         env:
-          ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
+          ZEN1TH_LTO: ${{ inputs.lto || 'thin' }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -129,7 +129,7 @@ jobs:
             thin-dist) ltoopt=CONFIG_LTO_CLANG_THIN_DIST=y;;
             none)      ltoopt=CONFIG_LTO_NONE=y;;
           esac
-          grep -qx "$ltoopt" <<<"$cfgtext" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-full}）"; exit 1; }
+          grep -qx "$ltoopt" <<<"$cfgtext" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-thin}）"; exit 1; }
           # 主控台字型（CJK = cjktty，英數 = Spleen 併入）
           grep -qx 'CONFIG_FONT_CJK_16x16=y' <<<"$cfgtext" || { echo "包內 config 缺 FONT_CJK_16x16"; exit 1; }
           grep -qx 'CONFIG_FONT_CJK_32x32=y' <<<"$cfgtext" || { echo "包內 config 缺 FONT_CJK_32x32"; exit 1; }

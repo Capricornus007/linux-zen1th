@@ -13,12 +13,12 @@
 `build.yml` 會：
 1. clone `zen1th` 快照到 `/home/builder/src`
 2. 從本分支取出 `pkgbuild/PKGBUILD` 放進 `/home/builder/src/PKGBUILD`（master 改為 apk 主分支後，快照不再放 PKGBUILD）
-3. 在 archlinux 容器 `makepkg -fs --noconfirm`（clang + lld + LTO，預設 FullLTO；`workflow_dispatch` 可選 `full`／`thin`／`thin-dist`／`none`）
+3. 在 archlinux 容器 `makepkg -fs --noconfirm`（clang + lld + LTO，預設 ThinLTO；FullLTO 已實作但 GitHub 16GB runner 會 OOM，可透過 `workflow_dispatch` 選 `full`／`thin`／`thin-dist`／`none`）
 4. 產物自檢（kernel／headers／zfs 三包、config 硬項、LTO 模式、PCSPKR 停用、Spleen 字形、ZFS 模組）
 
 手動觸發：
 ```
-gh workflow run build.yml --ref pacman -f lto=full
+gh workflow run build.yml --ref pacman -f lto=thin
 ```
 
 本機直接建置（需要快照目錄與 pacman）：

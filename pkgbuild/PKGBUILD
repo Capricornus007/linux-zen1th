@@ -102,8 +102,8 @@ prepare() {
   scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
   # 2026-12-22：改 clang + lld + LTO（LLVM=1）。7.4 上游只有 Clang LTO
   # （LTO_NONE／LTO_CLANG_FULL／LTO_CLANG_THIN／LTO_CLANG_THIN_DIST），沒有 GCC LTO。
-  # 預設 FullLTO（ZEN1TH_LTO=full）；可用 thin／thin-dist／none 切換。
-  local lto="${ZEN1TH_LTO:-full}"
+  # 預設 ThinLTO（ZEN1TH_LTO=thin；FullLTO 在 GitHub 16GB runner 會 OOM）；可用 full／thin-dist／none 切換。
+  local lto="${ZEN1TH_LTO:-thin}"
   echo "--- LTO 模式：$lto ---"
   case "$lto" in
     full)      scripts/config -e LTO_CLANG_FULL    -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
