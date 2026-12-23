@@ -3,6 +3,12 @@ on:
   repository_dispatch:
     types: [integration-ready]
   workflow_dispatch:
+    inputs:
+      lto:
+        description: 'LTO mode'
+        type: choice
+        options: [full, thin, thin-dist, none]
+        default: full
   # 2026-11-25 用戶要求：zen1th 脫離自動構建倉（repo/current-repo），
   # 由本倉自己每 3 小時檢查 + 構建 + 發佈成 pacman 可直接吃的倉庫 release。
   # merge-bot 每輪整合會推 zen1th 快照分支；本 workflow 的「版本未變即跳過」
@@ -46,7 +52,7 @@ jobs:
           # PKGBUILD 的 pkgver 是占位（0.r0.g0000000），真版本由 pkgver() 從快照
           # 計算（版本.r日期.g<sha>）。所以比「zen1th 分支 HEAD sha」與遠端包名 sha。
           head_sha=$(git ls-remote "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-                       refs/heads/zen1th 2>/dev/null | awk '{print substr($1,1,10)}' || true)
+                       refs/heads/zen1th 2>/dev/null | awk '{print substr($1,1,12)}' || true)
           echo "远端包: ${remote:-无} / 本轮快照 sha: ${head_sha:-无}"
           if [ -n "$remote" ] && [ -n "$head_sha" ] && [[ "$remote" == *"g${head_sha}-"* ]]; then
             echo "版本未变，跳过本轮定时构建"
@@ -77,10 +83,14 @@ jobs:
           git config -f /etc/makepkg.d/gitconfig --get-regexp insteadOf
       - name: makepkg
         if: steps.check.outputs.skip != 'true'
+        env:
+          ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
         run: |
-          su builder -c 'cd /home/builder/src && HOME=/home/builder JOBS=$(nproc) makepkg -fs --noconfirm'
+          su builder -c "cd /home/builder/src && HOME=/home/builder JOBS=\$(nproc) ZEN1TH_LTO='${ZEN1TH_LTO}' makepkg -fs --noconfirm"
       - name: 產物自檢（收口：壞包就紅，不發假包）
         if: steps.check.outputs.skip != 'true'
+        env:
+          ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -106,10 +116,16 @@ jobs:
           # → 符號不可見 → .config 根本不寫 not-set 行），改查 MZEN3=y。
           # MZEN3 是 choice 單選，選了它 native 必然未選。
           grep -qx 'CONFIG_MZEN3=y' <<<"$cfgtext" || { echo "包內 config 非 znver3（MZEN3）"; exit 1; }
-          # 2026-12-22：clang + lld + ThinLTO 是硬閘（GCC -O3 舊設定不得靜默回退）
+          # 2026-12-22：clang + lld + LTO 是硬閘（GCC -O3 舊設定不得靜默回退）
           grep -qx 'CONFIG_CC_IS_CLANG=y' <<<"$cfgtext" || { echo "包內 config 非 clang"; exit 1; }
           grep -qx 'CONFIG_LD_IS_LLD=y' <<<"$cfgtext" || { echo "包內 config 非 lld"; exit 1; }
-          grep -qx 'CONFIG_LTO_CLANG_THIN=y' <<<"$cfgtext" || { echo "包內 config 非 ThinLTO"; exit 1; }
+          case "${ZEN1TH_LTO:-full}" in
+            full)      ltoopt=CONFIG_LTO_CLANG_FULL=y;;
+            thin)      ltoopt=CONFIG_LTO_CLANG_THIN=y;;
+            thin-dist) ltoopt=CONFIG_LTO_CLANG_THIN_DIST=y;;
+            none)      ltoopt=CONFIG_LTO_NONE=y;;
+          esac
+          grep -qx "$ltoopt" <<<"$cfgtext" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-full}）"; exit 1; }
           # 主控台字型（CJK = cjktty，英數 = Spleen 併入）
           grep -qx 'CONFIG_FONT_CJK_16x16=y' <<<"$cfgtext" || { echo "包內 config 缺 FONT_CJK_16x16"; exit 1; }
           grep -qx 'CONFIG_FONT_CJK_32x32=y' <<<"$cfgtext" || { echo "包內 config 缺 FONT_CJK_32x32"; exit 1; }
