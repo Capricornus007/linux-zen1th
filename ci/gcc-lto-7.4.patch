@@ -1,0 +1,1523 @@
+diff --git a/Documentation/kbuild/index.rst b/Documentation/kbuild/index.rst
+index f46233be8..8edc9a2df 100644
+--- a/Documentation/kbuild/index.rst
++++ b/Documentation/kbuild/index.rst
+@@ -21,6 +21,7 @@ Kernel Build System
+     reproducible-builds
+     gcc-plugins
+     llvm
++    lto-build
+     gendwarfksyms
+ 
+     bash-completion
+diff --git a/Documentation/kbuild/lto-build.rst b/Documentation/kbuild/lto-build.rst
+new file mode 100644
+index 000000000..3fb17342e
+--- /dev/null
++++ b/Documentation/kbuild/lto-build.rst
+@@ -0,0 +1,76 @@
++=====================================================
++gcc link time optimization (LTO) for the Linux kernel
++=====================================================
++
++Link Time Optimization allows the compiler to optimize the complete program
++instead of just each file.
++
++The compiler can inline functions between files and do various other global
++optimizations, like specializing functions for common parameters,
++determing when global variables are clobbered, making functions pure/const,
++propagating constants globally, removing unneeded data and others.
++
++It will also drop unused functions which can make the kernel
++image smaller in some circumstances, in particular for small kernel
++configurations.
++
++For small monolithic kernels it can throw away unused code very effectively
++(especially when modules are disabled) and usually shrinks
++the code size.
++
++Build time and memory consumption at build time will increase, depending
++on the size of the largest binary. Modular kernels are less affected.
++With LTO incremental builds are less incremental, as always the whole
++binary needs to be re-optimized (but not re-parsed)
++
++Oopses can be somewhat more difficult to read, due to the more aggressive
++inlining: it helps to use scripts/faddr2line.
++
++It is currently incompatible with live patching.
++
++Normal "reasonable" builds work with less than 4GB of RAM, but very large
++configurations like allyesconfig typically need more memory. The actual
++memory needed depends on the available memory (gcc sizes its garbage
++collector pools based on that or on the ulimit -m limits) and
++the compiler version.
++
++Requirements:
++-------------
++
++- Enough memory: 4GB for a standard build, more for allyesconfig
++  The peak memory usage happens single threaded (when lto-wpa merges types),
++  so dialing back -j options will not help much.
++
++A 32bit hosted compiler is unlikely to work due to the memory requirements.
++You can however build a kernel targeted at 32bit on a 64bit host.
++
++FAQs:
++-----
++
++* I get a section type attribute conflict
++
++  Usually because of someone doing const __initdata (should be
++  const __initconst) or const __read_mostly (should be just const). Check
++  both symbols reported by gcc.
++
++References:
++-----------
++
++* Presentation on Kernel LTO
++  (note, performance numbers/details totally outdated.)
++
++  http://halobates.de/kernel-lto.pdf
++
++* Generic gcc LTO:
++
++  * http://www.ucw.cz/~hubicka/slides/labs2013.pdf
++  * http://www.hipeac.net/system/files/barcelona.pdf
++
++* Somewhat outdated too (from GCC site):
++
++  * http://gcc.gnu.org/projects/lto/lto.pdf
++  * http://gcc.gnu.org/projects/lto/whopr.pdf
++
++Happy Link-Time-Optimizing!
++
++Andi Kleen
+diff --git a/Kbuild b/Kbuild
+index 5151e3298..8a8e6cb6e 100644
+--- a/Kbuild
++++ b/Kbuild
+@@ -11,6 +11,8 @@ bounds-file := include/generated/bounds.h
+ 
+ targets := kernel/bounds.s
+ 
++kernel/bounds.s: KBUILD_CFLAGS += $(DISABLE_LTO_GCC)
++
+ $(bounds-file): kernel/bounds.s FORCE
+ 	$(call filechk,offsets,__LINUX_BOUNDS_H__)
+ 
+@@ -30,6 +32,7 @@ offsets-file := include/generated/asm-offsets.h
+ targets += arch/$(SRCARCH)/kernel/asm-offsets.s
+ 
+ arch/$(SRCARCH)/kernel/asm-offsets.s: $(timeconst-file) $(bounds-file)
++arch/$(SRCARCH)/kernel/asm-offsets.s: KBUILD_CFLAGS += $(DISABLE_LTO_GCC)
+ 
+ $(offsets-file): arch/$(SRCARCH)/kernel/asm-offsets.s FORCE
+ 	$(call filechk,offsets,__ASM_OFFSETS_H__)
+@@ -41,6 +44,7 @@ rq-offsets-file := include/generated/rq-offsets.h
+ targets += kernel/sched/rq-offsets.s
+ 
+ kernel/sched/rq-offsets.s: $(offsets-file)
++kernel/sched/rq-offsets.s: KBUILD_CFLAGS += $(DISABLE_LTO_GCC)
+ 
+ $(rq-offsets-file): kernel/sched/rq-offsets.s FORCE
+ 	$(call filechk,offsets,__RQ_OFFSETS_H__)
+diff --git a/Makefile b/Makefile
+index baad182c6..a7623e6fd 100644
+--- a/Makefile
++++ b/Makefile
+@@ -526,6 +526,7 @@ KBUILD_PROCMACROLDFLAGS := $(or $(PROCMACROLDFLAGS),$(KBUILD_HOSTLDFLAGS))
+ 
+ # Make variables (CC, etc...)
+ CPP		= $(CC) -E
++LDFINAL		= $(LD)
+ ifneq ($(LLVM),)
+ CC		= $(LLVM_PREFIX)clang$(LLVM_SUFFIX)
+ LD		= $(LLVM_PREFIX)ld.lld$(LLVM_SUFFIX)
+@@ -658,7 +659,7 @@ export RUSTC RUSTDOC RUSTFMT RUSTC_OR_CLIPPY_QUIET RUSTC_OR_CLIPPY BINDGEN LLVM_
+ export HOSTRUSTC KBUILD_HOSTRUSTFLAGS
+ export CPP AR NM STRIP OBJCOPY OBJDUMP READELF PAHOLE RESOLVE_BTFIDS LEX YACC AWK INSTALLKERNEL
+ export PERL PYTHON3 CHECK CHECKFLAGS MAKE UTS_MACHINE HOSTCXX
+-export KGZIP KPGZIP KBZIP2 KLZOP LZMA LZ4 XZ ZSTD TAR
++export KGZIP KPGZIP KBZIP2 KLZOP LZMA LZ4 XZ ZSTD TAR LDFINAL
+ export KBUILD_HOSTCXXFLAGS KBUILD_HOSTLDFLAGS KBUILD_HOSTLDLIBS KBUILD_PROCMACROLDFLAGS LDFLAGS_MODULE
+ export KBUILD_USERCFLAGS KBUILD_USERLDFLAGS
+ 
+@@ -1118,7 +1119,7 @@ CC_FLAGS_LTO	+= -fvisibility=hidden
+ KBUILD_LDFLAGS += -mllvm -import-instr-limit=5
+ endif
+ 
+-ifdef CONFIG_LTO
++ifdef CONFIG_LTO_CLANG
+ KBUILD_CFLAGS	+= -fno-lto $(CC_FLAGS_LTO)
+ KBUILD_AFLAGS	+= -fno-lto
+ export CC_FLAGS_LTO
+@@ -1204,6 +1205,7 @@ include-$(CONFIG_UBSAN)		+= scripts/Makefile.ubsan
+ include-$(CONFIG_KCOV)		+= scripts/Makefile.kcov
+ include-$(CONFIG_GCOV_KERNEL)	+= scripts/Makefile.gcov
+ include-$(CONFIG_RANDSTRUCT)	+= scripts/Makefile.randstruct
++include-$(CONFIG_LTO_GCC)	+= scripts/Makefile.lto
+ include-$(CONFIG_KSTACK_ERASE)	+= scripts/Makefile.kstack_erase
+ include-$(CONFIG_AUTOFDO_CLANG)	+= scripts/Makefile.autofdo
+ include-$(CONFIG_PROPELLER_CLANG)	+= scripts/Makefile.propeller
+diff --git a/arch/Kconfig b/arch/Kconfig
+index 302a70a93..1e9a1f8d1 100644
+--- a/arch/Kconfig
++++ b/arch/Kconfig
+@@ -830,6 +830,21 @@ config HAS_LTO_CLANG
+ 	  The compiler and Kconfig options support building with Clang's
+ 	  LTO.
+ 
++config ARCH_SUPPORTS_LTO_GCC
++	bool
++
++# Some ar versions leak file descriptors when using the LTO
++# plugin and cause strange errors when ulimit -n is too low.
++# Pick an arbitrary threshold, which should be enough for most
++# kernel configs. This was a regression that is only
++# in some transient binutils version, so either older or
++# new enough is ok.
++# This might not be the exact range with this bug.
++config BAD_AR
++	depends on LD_VERSION = 23000
++	depends on $(shell,ulimit -n) < 4000
++	def_bool y
++
+ choice
+ 	prompt "Link Time Optimization (LTO)"
+ 	default LTO_NONE
+@@ -896,8 +911,45 @@ config LTO_CLANG_THIN_DIST
+ 	  tools like objtool and kpatch. Additionally, it provides
+ 	  crucial granular control over back-end options, enabling
+ 	  module-specific compiler options, and simplifies debugging.
++
++config LTO_GCC
++	bool "gcc LTO"
++	depends on ARCH_SUPPORTS_LTO_GCC && CC_IS_GCC
++	depends on GCC_VERSION >= 100300
++	depends on LD_VERSION >= 22700
++	depends on !BAD_AR
++	select LTO
++	help
++	  Enable whole program (link time) optimizations (LTO) for the whole
++	  kernel and each module. This usually increases compile time,
++	  especially for incremential builds, but tends to generate better code
++	  as well as some global checks.
++
++	  It allows the compiler to inline functions between different files
++	  and do other global optimization, like propagating constants between
++	  functions, determine side effects of functions, avoid unnecessary
++	  register saving around functions, or optimize unused function
++	  arguments. It also allows the compiler to drop unused functions.
++
++	  With this option the compiler will also do some global checking over
++	  different source files.
++
++	  This requires a gcc 10.3 or later compiler and binutils >= 2.27.
++
++	  On larger non modular configurations this may need more than 4GB of
++	  RAM for the link phase, as well as a 64bit host compiler.
++
++	  For more information see Documentation/kbuild/lto-build.rst
+ endchoice
+ 
++config LTO_CP_CLONE
++	bool "Allow aggressive cloning for function specialization"
++	depends on LTO_GCC
++	help
++	  Allow the compiler to clone and specialize functions for specific
++	  arguments when it determines these arguments are commonly
++	  called.  Experimential. Will increase text size.
++
+ config AUTOFDO_CLANG
+ 	bool "Enable Clang's AutoFDO build (EXPERIMENTAL)"
+ 	depends on CC_IS_CLANG
+diff --git a/arch/x86/Kconfig b/arch/x86/Kconfig
+index 289179c85..cb971cbec 100644
+--- a/arch/x86/Kconfig
++++ b/arch/x86/Kconfig
+@@ -144,6 +144,7 @@ config X86
+ 	select ARCH_USES_CFI_TRAPS		if X86_64 && CFI
+ 	select ARCH_SUPPORTS_LTO_CLANG
+ 	select ARCH_SUPPORTS_LTO_CLANG_THIN
++	select ARCH_SUPPORTS_LTO_GCC
+ 	select ARCH_SUPPORTS_RT
+ 	select ARCH_USE_BUILTIN_BSWAP
+ 	select ARCH_USE_CMPXCHG_LOCKREF
+@@ -216,7 +217,9 @@ config X86
+ 	select HAVE_ARCH_MMAP_RND_BITS		if MMU
+ 	select HAVE_ARCH_MMAP_RND_COMPAT_BITS	if MMU && COMPAT
+ 	select HAVE_ARCH_COMPAT_MMAP_BASES	if MMU && COMPAT
+-	select HAVE_ARCH_PREL32_RELOCATIONS
++	# LTO can move assembler to different files, so all
++	# the init functions would need to be global for this to work
++	select HAVE_ARCH_PREL32_RELOCATIONS	if !LTO_GCC
+ 	select HAVE_ARCH_SECCOMP_FILTER
+ 	select HAVE_ARCH_THREAD_STRUCT_WHITELIST
+ 	select HAVE_ARCH_TRACEHOOK
+diff --git a/arch/x86/entry/vdso/Makefile b/arch/x86/entry/vdso/Makefile
+index 987b43fd4..3303b0851 100644
+--- a/arch/x86/entry/vdso/Makefile
++++ b/arch/x86/entry/vdso/Makefile
+@@ -3,6 +3,8 @@
+ # Building vDSO images for x86.
+ #
+ 
++KBUILD_CFLAGS +=		$(DISABLE_LTO_GCC)
++
+ # Regular kernel objects
+ obj-y				:= vma.o extable.o
+ obj-$(CONFIG_COMPAT_32)		+= vdso32-setup.o
+diff --git a/arch/x86/events/amd/core.c b/arch/x86/events/amd/core.c
+index fc00cd6d8..fcba1466c 100644
+--- a/arch/x86/events/amd/core.c
++++ b/arch/x86/events/amd/core.c
+@@ -675,7 +675,7 @@ static inline void amd_pmu_ack_global_status(u64 status)
+ 	wrmsrq(MSR_AMD64_PERF_CNTR_GLOBAL_STATUS_CLR, status);
+ }
+ 
+-static bool amd_pmu_test_overflow_topbit(int idx)
++__visible_on_lto bool amd_pmu_test_overflow_topbit(int idx)
+ {
+ 	u64 counter;
+ 
+diff --git a/arch/x86/include/asm/apic.h b/arch/x86/include/asm/apic.h
+index 7362ba7f3..08571361d 100644
+--- a/arch/x86/include/asm/apic.h
++++ b/arch/x86/include/asm/apic.h
+@@ -350,7 +350,7 @@ extern struct apic *apic;
+  * of different apic driver files in the Makefile.
+  */
+ #define apic_driver(sym)					\
+-	static const struct apic *__apicdrivers_##sym __used		\
++	static const struct apic *__apicdrivers_##sym __used __noreorder	\
+ 	__aligned(sizeof(struct apic *))			\
+ 	__section(".apicdrivers") = { &sym }
+ 
+diff --git a/arch/x86/include/asm/preempt.h b/arch/x86/include/asm/preempt.h
+index d16d9c2f7..8a25ee027 100644
+--- a/arch/x86/include/asm/preempt.h
++++ b/arch/x86/include/asm/preempt.h
+@@ -135,10 +135,10 @@ static __always_inline bool should_resched(int preempt_offset)
+ #ifdef CONFIG_PREEMPTION
+ 
+ extern asmlinkage void preempt_schedule(void);
+-extern asmlinkage void preempt_schedule_thunk(void);
++extern __visible asmlinkage void preempt_schedule_thunk(void);
+ 
+ extern asmlinkage void preempt_schedule_notrace(void);
+-extern asmlinkage void preempt_schedule_notrace_thunk(void);
++extern __visible asmlinkage void preempt_schedule_notrace_thunk(void);
+ 
+ #define __preempt_schedule() \
+ 	asm volatile ("call preempt_schedule_thunk" : ASM_CALL_CONSTRAINT);
+diff --git a/arch/x86/kernel/alternative.c b/arch/x86/kernel/alternative.c
+index 37bda9cad..c1e767866 100644
+--- a/arch/x86/kernel/alternative.c
++++ b/arch/x86/kernel/alternative.c
+@@ -2138,10 +2138,11 @@ void __init_or_module apply_fineibt(s32 *start_retpoline, s32 *end_retpoline,
+  * See entry_{32,64}.S for more details.
+  */
+ 
+-extern void int3_selftest_asm(unsigned int *ptr);
++extern __visible void int3_selftest_asm(unsigned int *ptr);
+ 
+ asm (
+ "	.pushsection	.init.text, \"ax\", @progbits\n"
++"	.globl		int3_selftest_asm\n"
+ "	.type		int3_selftest_asm, @function\n"
+ "int3_selftest_asm:\n"
+ 	ANNOTATE_NOENDBR "\n"
+@@ -2156,10 +2157,11 @@ asm (
+ "	.popsection\n"
+ );
+ 
+-extern void int3_selftest_callee(unsigned int *ptr);
++extern __visible void int3_selftest_callee(unsigned int *ptr);
+ 
+ asm (
+ "	.pushsection	.init.text, \"ax\", @progbits\n"
++"	.globl		int3_selftest_callee\n"
+ "	.type		int3_selftest_callee, @function\n"
+ "int3_selftest_callee:\n"
+ 	ANNOTATE_NOENDBR "\n"
+@@ -2169,7 +2171,7 @@ asm (
+ "	.popsection\n"
+ );
+ 
+-extern void int3_selftest_ip(void); /* defined in asm below */
++extern __visible void int3_selftest_ip(void); /* defined in asm below */
+ 
+ static int __init
+ int3_exception_notify(struct notifier_block *self, unsigned long val, void *data)
+diff --git a/arch/x86/kernel/cpu/common.c b/arch/x86/kernel/cpu/common.c
+index d153af885..daeff28ae 100644
+--- a/arch/x86/kernel/cpu/common.c
++++ b/arch/x86/kernel/cpu/common.c
+@@ -208,7 +208,7 @@ static const struct cpu_dev default_cpu = {
+ 
+ static const struct cpu_dev *this_cpu = &default_cpu;
+ 
+-DEFINE_PER_CPU_PAGE_ALIGNED(struct gdt_page, gdt_page) = { .gdt = {
++__visible DEFINE_PER_CPU_PAGE_ALIGNED(struct gdt_page, gdt_page) = { .gdt = {
+ #ifdef CONFIG_X86_64
+ 	/*
+ 	 * We need valid kernel segments for data and code in long mode too
+diff --git a/arch/x86/kernel/static_call.c b/arch/x86/kernel/static_call.c
+index bab9406e6..011634b49 100644
+--- a/arch/x86/kernel/static_call.c
++++ b/arch/x86/kernel/static_call.c
+@@ -63,14 +63,16 @@ static u8 __is_Jcc(u8 *insn) /* Jcc.d32 */
+ 
+ extern void __static_call_return(void);
+ 
+-asm (".global __static_call_return\n\t"
++asm (".pushsection .text\n\t"
++     ".global __static_call_return\n\t"
+      ".type __static_call_return, @function\n\t"
+      ASM_FUNC_ALIGN "\n\t"
+      "__static_call_return:\n\t"
+      ANNOTATE_NOENDBR "\n\t"
+      ANNOTATE_RETPOLINE_SAFE "\n\t"
+      "ret; int3\n\t"
+-     ".size __static_call_return, . - __static_call_return \n\t");
++     ".size __static_call_return, . - __static_call_return \n\t"
++     ".popsection\n\t");
+ 
+ static void __ref __static_call_transform(void *insn, enum insn_type type,
+ 					  void *func, bool modinit)
+diff --git a/arch/x86/kernel/tsc.c b/arch/x86/kernel/tsc.c
+index 39baee230..bb0a8024e 100644
+--- a/arch/x86/kernel/tsc.c
++++ b/arch/x86/kernel/tsc.c
+@@ -234,7 +234,7 @@ static void __init cyc2ns_init_secondary_cpus(void)
+ /*
+  * Scheduler clock - returns current time in nanosec units.
+  */
+-noinstr u64 native_sched_clock(void)
++noinstr __visible u64 native_sched_clock(void)
+ {
+ 	if (static_branch_likely(&__use_tsc)) {
+ 		u64 tsc_now = rdtsc();
+diff --git a/arch/x86/lib/memcpy_32.c b/arch/x86/lib/memcpy_32.c
+index a29b64bef..d8daeb1fc 100644
+--- a/arch/x86/lib/memcpy_32.c
++++ b/arch/x86/lib/memcpy_32.c
+@@ -6,13 +6,13 @@
+ #undef memset
+ #undef memmove
+ 
+-__visible void *memcpy(void *to, const void *from, size_t n)
++__used __visible void *memcpy(void *to, const void *from, size_t n)
+ {
+ 	return __memcpy(to, from, n);
+ }
+ EXPORT_SYMBOL(memcpy);
+ 
+-__visible void *memset(void *s, int c, size_t count)
++__used __visible void *memset(void *s, int c, size_t count)
+ {
+ 	return __memset(s, c, count);
+ }
+diff --git a/arch/x86/purgatory/Makefile b/arch/x86/purgatory/Makefile
+index fad91ea28..13d9d7fe3 100644
+--- a/arch/x86/purgatory/Makefile
++++ b/arch/x86/purgatory/Makefile
+@@ -60,6 +60,8 @@ ifdef CONFIG_CFI
+ PURGATORY_CFLAGS_REMOVE		+= $(CC_FLAGS_CFI)
+ endif
+ 
++PURGATORY_CFLAGS_REMOVE		+= $(CC_FLAGS_LTO)
++
+ CFLAGS_REMOVE_purgatory.o	+= $(PURGATORY_CFLAGS_REMOVE)
+ CFLAGS_purgatory.o		+= $(PURGATORY_CFLAGS)
+ 
+diff --git a/arch/x86/realmode/Makefile b/arch/x86/realmode/Makefile
+index a0b491ae2..47b8b500c 100644
+--- a/arch/x86/realmode/Makefile
++++ b/arch/x86/realmode/Makefile
+@@ -10,6 +10,7 @@
+ # Sanitizer runtimes are unavailable and cannot be linked here.
+ KASAN_SANITIZE			:= n
+ KCSAN_SANITIZE			:= n
++KBUILD_CFLAGS			+= $(DISABLE_LTO_GCC)
+ 
+ subdir- := rm
+ 
+diff --git a/drivers/cpufreq/amd-pstate.c b/drivers/cpufreq/amd-pstate.c
+index aafafddc6..99372d5e3 100644
+--- a/drivers/cpufreq/amd-pstate.c
++++ b/drivers/cpufreq/amd-pstate.c
+@@ -246,7 +246,7 @@ static inline int get_mode_idx_from_str(const char *str, size_t size)
+ 
+ static DEFINE_MUTEX(amd_pstate_driver_lock);
+ 
+-static int msr_get_epp(struct amd_cpudata *cpudata)
++__visible_on_lto int msr_get_epp(struct amd_cpudata *cpudata)
+ {
+ 	u64 value;
+ 	int ret;
+@@ -281,7 +281,7 @@ static int shmem_get_epp(struct amd_cpudata *cpudata)
+ 	return (u8)epp;
+ }
+ 
+-static int msr_update_perf(struct cpufreq_policy *policy, u8 min_perf,
++__visible_on_lto int msr_update_perf(struct cpufreq_policy *policy, u8 min_perf,
+ 			   u8 des_perf, u8 max_perf, u8 epp, bool fast_switch)
+ {
+ 	struct amd_cpudata *cpudata = policy->driver_data;
+@@ -334,7 +334,7 @@ static inline int amd_pstate_update_perf(struct cpufreq_policy *policy,
+ 						   max_perf, epp, fast_switch);
+ }
+ 
+-static int msr_set_epp(struct cpufreq_policy *policy, u8 epp)
++__visible_on_lto int msr_set_epp(struct cpufreq_policy *policy, u8 epp)
+ {
+ 	struct amd_cpudata *cpudata = policy->driver_data;
+ 	u64 value, prev;
+@@ -488,7 +488,7 @@ static int shmem_set_epp(struct cpufreq_policy *policy, u8 epp)
+ 	return ret;
+ }
+ 
+-static inline int msr_cppc_enable(struct cpufreq_policy *policy)
++__visible_on_lto int msr_cppc_enable(struct cpufreq_policy *policy)
+ {
+ 	return wrmsrq_safe_on_cpu(policy->cpu, MSR_AMD_CPPC_ENABLE, 1);
+ }
+@@ -505,7 +505,7 @@ static inline int amd_pstate_cppc_enable(struct cpufreq_policy *policy)
+ 	return static_call(amd_pstate_cppc_enable)(policy);
+ }
+ 
+-static int msr_init_perf(struct amd_cpudata *cpudata)
++__visible_on_lto int msr_init_perf(struct amd_cpudata *cpudata)
+ {
+ 	union perf_cached perf = READ_ONCE(cpudata->perf);
+ 	u64 cap1, numerator, cppc_req;
+diff --git a/drivers/xen/time.c b/drivers/xen/time.c
+index a02d48a2a..81f86cd80 100644
+--- a/drivers/xen/time.c
++++ b/drivers/xen/time.c
+@@ -136,7 +136,7 @@ void xen_manage_runstate_time(int action)
+ }
+ 
+ /* return true when a vcpu could run but has no real cpu to run on */
+-bool xen_vcpu_stolen(int vcpu)
++__visible bool xen_vcpu_stolen(int vcpu)
+ {
+ 	return per_cpu(xen_runstate, vcpu).state == RUNSTATE_runnable;
+ }
+diff --git a/fs/open.c b/fs/open.c
+index 6c85a78fd..446225370 100644
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -1610,7 +1610,13 @@ static int filp_flush(struct file *filp, fl_owner_t id)
+ 	return retval;
+ }
+ 
+-int filp_close(struct file *filp, fl_owner_t id)
++/*
++ * GCC LTO with -fwhole-program can create a '.constprop' clone of this
++ * function and then drop the unsuffixed definition; pahole then sees an
++ * ambiguous address for the name and drops it from BTF, breaking
++ * BTF_ID(func, filp_close). Keep the original symbol intact.
++ */
++__noipa int filp_close(struct file *filp, fl_owner_t id)
+ {
+ 	int retval;
+ 
+@@ -1621,8 +1627,14 @@ int filp_close(struct file *filp, fl_owner_t id)
+ }
+ EXPORT_SYMBOL(filp_close);
+ 
+-/* Like filp_close() but the last reference is put right here. */
+-int filp_close_sync(struct file *filp, fl_owner_t id)
++/*
++ * Like filp_close() but the last reference is put right here.
++ *
++ * __used: GCC LTO with -fwhole-program drops this function when it is
++ * inlined into all callers, which removes it from BTF while
++ * BTF_ID(func, filp_close_sync) still refers to it.
++ */
++__used int filp_close_sync(struct file *filp, fl_owner_t id)
+ {
+ 	int retval;
+ 
+diff --git a/include/linux/btf_ids.h b/include/linux/btf_ids.h
+index 8b5a9ee92..07f6790ad 100644
+--- a/include/linux/btf_ids.h
++++ b/include/linux/btf_ids.h
+@@ -43,7 +43,7 @@ struct btf_id_set8 {
+ #define ____BTF_ID(symbol, word)			\
+ asm(							\
+ ".pushsection " BTF_IDS_SECTION ",\"a\";       \n"	\
+-".local " #symbol " ;                          \n"	\
++"." __global_on_lto " " #symbol " ;            \n"	\
+ ".type  " #symbol ", STT_OBJECT;               \n"	\
+ ".size  " #symbol ", 4;                        \n"	\
+ #symbol ":                                     \n"	\
+@@ -89,16 +89,16 @@ word							\
+ #define __BTF_ID_LIST(name, scope)			\
+ asm(							\
+ ".pushsection " BTF_IDS_SECTION ",\"a\";       \n"	\
+-"." #scope " " #name ";                        \n"	\
++"." scope " " #name ";                         \n"	\
+ #name ":;                                      \n"	\
+ ".popsection;                                  \n");
+ 
+ #define BTF_ID_LIST(name)				\
+-__BTF_ID_LIST(name, local)				\
++__BTF_ID_LIST(name, __global_on_lto)			\
+ extern u32 name[];
+ 
+ #define BTF_ID_LIST_GLOBAL(name, n)			\
+-__BTF_ID_LIST(name, globl)
++__BTF_ID_LIST(name, "globl")
+ 
+ /* The BTF_ID_LIST_SINGLE macro defines a BTF_ID_LIST with
+  * a single entry.
+@@ -148,18 +148,18 @@ asm(							\
+ #define __BTF_SET_START(name, scope)			\
+ asm(							\
+ ".pushsection " BTF_IDS_SECTION ",\"a\";       \n"	\
+-"." #scope " __BTF_ID__set__" #name ";         \n"	\
++"." scope " __BTF_ID__set__" #name ";          \n"	\
+ "__BTF_ID__set__" #name ":;                    \n"	\
+ ".zero 4                                       \n"	\
+ ".popsection;                                  \n");
+ 
+ #define BTF_SET_START(name)				\
+-__BTF_ID_LIST(name, local)				\
+-__BTF_SET_START(name, local)
++__BTF_ID_LIST(name, __global_on_lto)			\
++__BTF_SET_START(name, __global_on_lto)
+ 
+ #define BTF_SET_START_GLOBAL(name)			\
+-__BTF_ID_LIST(name, globl)				\
+-__BTF_SET_START(name, globl)
++__BTF_ID_LIST(name, "globl")				\
++__BTF_SET_START(name, "globl")
+ 
+ #define BTF_SET_END(name)				\
+ asm(							\
+@@ -190,17 +190,17 @@ extern struct btf_id_set name;
+  *
+  */
+ #define __BTF_SET8_START(name, scope, flags)		\
+-__BTF_ID_LIST(name, local)				\
++__BTF_ID_LIST(name, __global_on_lto)				\
+ asm(							\
+ ".pushsection " BTF_IDS_SECTION ",\"a\";       \n"	\
+-"." #scope " __BTF_ID__set8__" #name ";        \n"	\
++"." scope " __BTF_ID__set8__" #name ";        \n"	\
+ "__BTF_ID__set8__" #name ":;                   \n"	\
+ ".zero 4                                       \n"	\
+ ".long " __stringify(flags)                   "\n"	\
+ ".popsection;                                  \n");
+ 
+ #define BTF_SET8_START(name)				\
+-__BTF_SET8_START(name, local, 0)
++__BTF_SET8_START(name, __global_on_lto, 0)
+ 
+ #define BTF_SET8_END(name)				\
+ asm(							\
+@@ -210,7 +210,7 @@ asm(							\
+ extern struct btf_id_set8 name;
+ 
+ #define BTF_KFUNCS_START(name)				\
+-__BTF_SET8_START(name, local, BTF_SET8_KFUNCS)
++__BTF_SET8_START(name, __global_on_lto, BTF_SET8_KFUNCS)
+ 
+ #define BTF_KFUNCS_END(name)				\
+ BTF_SET8_END(name)
+diff --git a/include/linux/compiler.h b/include/linux/compiler.h
+index 1eac358e6..37019861f 100644
+--- a/include/linux/compiler.h
++++ b/include/linux/compiler.h
+@@ -115,6 +115,14 @@ void ftrace_likely_update(struct ftrace_likely_data *f, int val,
+ #define __annotate_jump_table
+ #endif /* CONFIG_OBJTOOL */
+ 
++#ifdef CONFIG_LTO_GCC
++# define __visible_on_lto		__visible
++# define __global_on_lto		"globl"
++#else
++# define __visible_on_lto		static
++# define __global_on_lto		"local"
++#endif
++
+ /*
+  * Mark a position in code as unreachable.  This can be used to
+  * suppress control flow warnings after asm blocks that transfer
+@@ -290,7 +298,8 @@ static inline void *offset_to_ptr(const int *off)
+  */
+ #define ___ADDRESSABLE(sym, __attrs)						\
+ 	static void * __used __attrs						\
+-	__UNIQUE_ID(__PASTE(addressable_, sym)) = (void *)(uintptr_t)&sym;
++	__UNIQUE_ID(__PASTE(addressable_, sym)) = (void *)(uintptr_t)&sym;     \
++	asm ("" :: "s"(&sym));
+ 
+ #define __ADDRESSABLE(sym) \
+ 	___ADDRESSABLE(sym, __section(".discard.addressable"))
+diff --git a/include/linux/compiler_attributes.h b/include/linux/compiler_attributes.h
+index b9c0b56dd..2a3bf97cb 100644
+--- a/include/linux/compiler_attributes.h
++++ b/include/linux/compiler_attributes.h
+@@ -220,7 +220,12 @@
+  * gcc: https://gcc.gnu.org/onlinedocs/gcc/Common-Function-Attributes.html#Common-Function-Attributes
+  * clang: https://clang.llvm.org/docs/AttributeReference.html#flatten
+  */
++#ifndef CONFIG_LTO_GCC
+ # define __flatten			__attribute__((flatten))
++#else
++/* Causes very large memory use with gcc in LTO mode */
++# define __flatten
++#endif
+ 
+ /*
+  * Note the missing underscores.
+@@ -441,4 +446,14 @@
+  */
+ #define __fix_address noinline __noclone
+ 
++/*
++ * https://gcc.gnu.org/onlinedocs/gcc/Common-Function-Attributes.html#Common-Function-Attributes
++ */
++
++#if __has_attribute(__no_reorder__)
++#define __noreorder			__attribute__((no_reorder))
++#else
++#define __noreorder
++#endif
++
+ #endif /* __LINUX_COMPILER_ATTRIBUTES_H */
+diff --git a/include/linux/compiler_types.h b/include/linux/compiler_types.h
+index 360257992..1f800feb0 100644
+--- a/include/linux/compiler_types.h
++++ b/include/linux/compiler_types.h
+@@ -163,7 +163,7 @@ static inline void __chk_io_ptr(const volatile void __iomem *ptr) { }
+  */
+ #if __has_attribute(__retain__) && \
+ 	(defined(CONFIG_LD_DEAD_CODE_DATA_ELIMINATION) || \
+-	 defined(CONFIG_LTO_CLANG))
++	 defined(CONFIG_LTO))
+ # define __retain			__attribute__((__retain__))
+ #else
+ # define __retain
+diff --git a/include/linux/init.h b/include/linux/init.h
+index cf43f1765..8ce20fe97 100644
+--- a/include/linux/init.h
++++ b/include/linux/init.h
+@@ -261,7 +261,7 @@ extern struct module __this_module;
+ 	static_assert(__same_type(initcall_t, &fn));
+ #else
+ #define ____define_initcall(fn, __unused, __name, __sec)	\
+-	static initcall_t __name __used 			\
++	static initcall_t __name __used __noreorder 		\
+ 		__attribute__((__section__(__sec))) = fn;
+ #endif
+ 
+diff --git a/include/linux/linkage.h b/include/linux/linkage.h
+index 303e74cf4..4c1750ad9 100644
+--- a/include/linux/linkage.h
++++ b/include/linux/linkage.h
+@@ -23,17 +23,17 @@
+ #endif
+ 
+ #ifndef cond_syscall
+-#define cond_syscall(x)	asm(				\
+-	".weak " __stringify(x) "\n\t"			\
+-	".set  " __stringify(x) ","			\
+-		 __stringify(sys_ni_syscall))
++#define cond_syscall(x)	\
++	extern long x(void) __attribute__((alias("sys_ni_syscall"), weak));
+ #endif
+ 
+ #ifndef SYSCALL_ALIAS
+-#define SYSCALL_ALIAS(alias, name) asm(			\
+-	".globl " __stringify(alias) "\n\t"		\
+-	".set   " __stringify(alias) ","		\
+-		  __stringify(name))
++#define SYSCALL_ALIAS(a, name) \
++	long a(void) __attribute__((alias(__stringify(name))))
++#define SYSCALL_ALIAS_PROTO(a, name) \
++	typeof(a) a __attribute__((alias(__stringify(name))))
++#else
++#define SYSCALL_ALIAS_PROTO(a, name) SYSCALL_ALIAS(a, name)
+ #endif
+ 
+ #define __page_aligned_data	__section(".data..page_aligned") __aligned(PAGE_SIZE)
+diff --git a/include/linux/pci.h b/include/linux/pci.h
+index ce86b6254..9df319d9a 100644
+--- a/include/linux/pci.h
++++ b/include/linux/pci.h
+@@ -2493,7 +2493,7 @@ enum pci_fixup_pass {
+  * handle such renamings when referenced from inline asm. To work
+  * around this, create global C stubs for these cases.
+  */
+-#ifdef CONFIG_LTO_CLANG
++#ifdef CONFIG_LTO
+ #define __DECLARE_PCI_FIXUP_SECTION(sec, name, vendor, device, class,	\
+ 				  class_shift, hook, stub)		\
+ 	void stub(struct pci_dev *dev);					\
+diff --git a/include/linux/static_call.h b/include/linux/static_call.h
+index 78a77a4ae..6f444b5f1 100644
+--- a/include/linux/static_call.h
++++ b/include/linux/static_call.h
+@@ -186,7 +186,7 @@ extern long __static_call_return0(void);
+ 
+ #define DEFINE_STATIC_CALL(name, _func)					\
+ 	DECLARE_STATIC_CALL(name, _func);				\
+-	struct static_call_key STATIC_CALL_KEY(name) = {		\
++	__visible struct static_call_key STATIC_CALL_KEY(name) = {		\
+ 		.func = _func,						\
+ 		.type = 1,						\
+ 	};								\
+@@ -194,7 +194,7 @@ extern long __static_call_return0(void);
+ 
+ #define DEFINE_STATIC_CALL_NULL(name, _func)				\
+ 	DECLARE_STATIC_CALL(name, _func);				\
+-	struct static_call_key STATIC_CALL_KEY(name) = {		\
++	__visible struct static_call_key STATIC_CALL_KEY(name) = {	\
+ 		.func = NULL,						\
+ 		.type = 1,						\
+ 	};								\
+@@ -202,7 +202,7 @@ extern long __static_call_return0(void);
+ 
+ #define DEFINE_STATIC_CALL_RET0(name, _func)				\
+ 	DECLARE_STATIC_CALL(name, _func);				\
+-	struct static_call_key STATIC_CALL_KEY(name) = {		\
++	__visible struct static_call_key STATIC_CALL_KEY(name) = {		\
+ 		.func = __static_call_return0,				\
+ 		.type = 1,						\
+ 	};								\
+@@ -233,14 +233,14 @@ static inline int static_call_init(void) { return 0; }
+ 
+ #define DEFINE_STATIC_CALL(name, _func)					\
+ 	DECLARE_STATIC_CALL(name, _func);				\
+-	struct static_call_key STATIC_CALL_KEY(name) = {		\
++	__visible struct static_call_key STATIC_CALL_KEY(name) = {		\
+ 		.func = _func,						\
+ 	};								\
+ 	ARCH_DEFINE_STATIC_CALL_TRAMP(name, _func)
+ 
+ #define DEFINE_STATIC_CALL_NULL(name, _func)				\
+ 	DECLARE_STATIC_CALL(name, _func);				\
+-	struct static_call_key STATIC_CALL_KEY(name) = {		\
++	__visible struct static_call_key STATIC_CALL_KEY(name) = {	\
+ 		.func = NULL,						\
+ 	};								\
+ 	ARCH_DEFINE_STATIC_CALL_NULL_TRAMP(name)
+@@ -296,7 +296,7 @@ static inline long __static_call_return0(void)
+ 
+ #define __DEFINE_STATIC_CALL(name, _func, _func_init)			\
+ 	DECLARE_STATIC_CALL(name, _func);				\
+-	struct static_call_key STATIC_CALL_KEY(name) = {		\
++	__visible struct static_call_key STATIC_CALL_KEY(name) = {	\
+ 		.func = _func_init,					\
+ 	}
+ 
+diff --git a/include/linux/static_call_types.h b/include/linux/static_call_types.h
+index ac55bc966..c63040b84 100644
+--- a/include/linux/static_call_types.h
++++ b/include/linux/static_call_types.h
+@@ -37,7 +37,7 @@ struct static_call_site {
+ };
+ 
+ #define DECLARE_STATIC_CALL(name, func)					\
+-	extern struct static_call_key STATIC_CALL_KEY(name);		\
++	extern __visible struct static_call_key STATIC_CALL_KEY(name);		\
+ 	extern typeof(func) STATIC_CALL_TRAMP(name);
+ 
+ #ifdef CONFIG_HAVE_STATIC_CALL
+diff --git a/include/linux/tracepoint.h b/include/linux/tracepoint.h
+index 4303196ea..16d25dda6 100644
+--- a/include/linux/tracepoint.h
++++ b/include/linux/tracepoint.h
+@@ -284,7 +284,7 @@ static inline struct tracepoint *tracepoint_ptr_deref(tracepoint_ptr_t *p)
+  * tracepoint is enabled.
+  */
+ #define __DECLARE_TRACE_COMMON(name, proto, args, data_proto)		\
+-	extern int __traceiter_##name(data_proto);			\
++	extern __visible int __traceiter_##name(data_proto);			\
+ 	DECLARE_STATIC_CALL(tp_func_##name, __traceiter_##name);	\
+ 	extern struct tracepoint __tracepoint_##name;			\
+ 	extern void rust_do_trace_##name(proto);			\
+@@ -400,7 +400,7 @@ static inline struct tracepoint *tracepoint_ptr_deref(tracepoint_ptr_t *p)
+ 		.ext = _ext,						\
+ 	};								\
+ 	__TRACEPOINT_ENTRY(_name);					\
+-	int __traceiter_##_name(void *__data, proto)			\
++	__visible int __traceiter_##_name(void *__data, proto)		\
+ 	{								\
+ 		struct tracepoint_func *it_func_ptr;			\
+ 		void *it_func;						\
+diff --git a/kernel/bpf/core.c b/kernel/bpf/core.c
+index 67397b3a3..c564d29f1 100644
+--- a/kernel/bpf/core.c
++++ b/kernel/bpf/core.c
+@@ -2345,7 +2345,7 @@ static u64 (*interpreters_args[])(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5,
+  *
+  * Return: whatever value is in %BPF_R0 at program exit
+  */
+-static u64 ___bpf_prog_run(u64 *regs, const struct bpf_insn *insn)
++static u64 __noreorder ___bpf_prog_run(u64 *regs, const struct bpf_insn *insn)
+ {
+ #define BPF_INSN_2_LBL(x, y)    [BPF_##x | BPF_##y] = &&x##_##y
+ #define BPF_INSN_3_LBL(x, y, z) [BPF_##x | BPF_##y | BPF_##z] = &&x##_##y##_##z
+diff --git a/kernel/entry/common.c b/kernel/entry/common.c
+index e234b0437..9be8d3627 100644
+--- a/kernel/entry/common.c
++++ b/kernel/entry/common.c
+@@ -134,7 +134,7 @@ static inline bool arch_irqentry_exit_need_resched(void);
+ static inline bool arch_irqentry_exit_need_resched(void) { return true; }
+ #endif
+ 
+-void irqentry_exit_cond_resched(void)
++__visible void irqentry_exit_cond_resched(void)
+ {
+ 	if (!preempt_count()) {
+ 		/* Sanity check RCU and thread stack */
+diff --git a/kernel/livepatch/Kconfig b/kernel/livepatch/Kconfig
+index 97cee78e9..25aebd2fa 100644
+--- a/kernel/livepatch/Kconfig
++++ b/kernel/livepatch/Kconfig
+@@ -12,6 +12,7 @@ config LIVEPATCH
+ 	depends on KALLSYMS_ALL
+ 	depends on HAVE_LIVEPATCH
+ 	depends on !TRIM_UNUSED_KSYMS
++	depends on !LTO_GCC # not supported in gcc
+ 	help
+ 	  Say Y here if you want to support kernel live patching.
+ 	  This option has no runtime impact until a kernel "patch"
+diff --git a/kernel/sched/cputime.c b/kernel/sched/cputime.c
+index 17f3cbd5d..a3fb7e48e 100644
+--- a/kernel/sched/cputime.c
++++ b/kernel/sched/cputime.c
+@@ -257,7 +257,7 @@ void __account_forceidle_time(struct task_struct *p, u64 delta)
+ DEFINE_STATIC_KEY_FALSE(paravirt_steal_enabled);
+ 
+ #ifdef CONFIG_HAVE_PV_STEAL_CLOCK_GEN
+-static u64 native_steal_clock(int cpu)
++__visible_on_lto u64 native_steal_clock(int cpu)
+ {
+ 	return 0;
+ }
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 5e4942e28..220d0a9a8 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -2937,6 +2937,7 @@ static inline void put_prev_set_next_task(struct rq *rq,
+  */
+ #define DEFINE_SCHED_CLASS(name) \
+ const struct sched_class name##_sched_class \
++	__noreorder \
+ 	__aligned(__alignof__(struct sched_class)) \
+ 	__section("__" #name "_sched_class")
+ 
+diff --git a/kernel/softirq.c b/kernel/softirq.c
+index 64c4a8617..6d41cdef8 100644
+--- a/kernel/softirq.c
++++ b/kernel/softirq.c
+@@ -706,7 +706,7 @@ asmlinkage __visible void __softirq_entry __do_softirq(void)
+ /**
+  * irq_enter_rcu - Enter an interrupt context with RCU watching
+  */
+-void irq_enter_rcu(void)
++__visible void irq_enter_rcu(void)
+ {
+ 	__irq_enter_raw();
+ 
+@@ -812,7 +812,7 @@ static inline void __irq_exit_rcu(void)
+  *
+  * Also processes softirqs if needed and possible.
+  */
+-void irq_exit_rcu(void)
++__visible void irq_exit_rcu(void)
+ {
+ 	__irq_exit_rcu();
+ 	 /* must be last! */
+diff --git a/kernel/static_call.c b/kernel/static_call.c
+index e9c3e69f3..9197fe86d 100644
+--- a/kernel/static_call.c
++++ b/kernel/static_call.c
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ #include <linux/static_call.h>
+ 
+-long __static_call_return0(void)
++__visible long __static_call_return0(void)
+ {
+ 	return 0;
+ }
+diff --git a/kernel/static_call_inline.c b/kernel/static_call_inline.c
+index 2b6a0d99c..c800aeedf 100644
+--- a/kernel/static_call_inline.c
++++ b/kernel/static_call_inline.c
+@@ -524,7 +524,7 @@ early_initcall(static_call_init);
+ 
+ #ifdef CONFIG_STATIC_CALL_SELFTEST
+ 
+-static int func_a(int x)
++__visible_on_lto int sc_func_a(int x)
+ {
+ 	return x+1;
+ }
+@@ -534,7 +534,7 @@ static int func_b(int x)
+ 	return x+2;
+ }
+ 
+-DEFINE_STATIC_CALL(sc_selftest, func_a);
++DEFINE_STATIC_CALL(sc_selftest, sc_func_a);
+ 
+ static struct static_call_data {
+       int (*func)(int);
+@@ -543,7 +543,7 @@ static struct static_call_data {
+ } static_call_data [] __initdata = {
+       { NULL,   2, 3 },
+       { func_b, 2, 4 },
+-      { func_a, 2, 3 }
++      { sc_func_a, 2, 3 }
+ };
+ 
+ static int __init test_static_call_init(void)
+diff --git a/kernel/trace/ftrace.c b/kernel/trace/ftrace.c
+index f0682d21c..52f8d8e6a 100644
+--- a/kernel/trace/ftrace.c
++++ b/kernel/trace/ftrace.c
+@@ -8758,14 +8758,14 @@ __ftrace_ops_list_func(unsigned long ip, unsigned long parent_ip,
+  * arch_ftrace_ops_list_func.
+  */
+ #if ARCH_SUPPORTS_FTRACE_OPS
+-void arch_ftrace_ops_list_func(unsigned long ip, unsigned long parent_ip,
++__used void arch_ftrace_ops_list_func(unsigned long ip, unsigned long parent_ip,
+ 			       struct ftrace_ops *op, struct ftrace_regs *fregs)
+ {
+ 	kmsan_unpoison_memory(fregs, ftrace_regs_size());
+ 	__ftrace_ops_list_func(ip, parent_ip, NULL, fregs);
+ }
+ #else
+-void arch_ftrace_ops_list_func(unsigned long ip, unsigned long parent_ip)
++__used void arch_ftrace_ops_list_func(unsigned long ip, unsigned long parent_ip)
+ {
+ 	__ftrace_ops_list_func(ip, parent_ip, NULL, NULL);
+ }
+diff --git a/kernel/user.c b/kernel/user.c
+index 8dfee4944..57fc7f15a 100644
+--- a/kernel/user.c
++++ b/kernel/user.c
+@@ -30,7 +30,7 @@ struct binfmt_misc init_binfmt_misc = {
+ EXPORT_SYMBOL_GPL(init_binfmt_misc);
+ #endif
+ 
+-struct user_namespace init_user_ns = {
++__used struct user_namespace init_user_ns = {
+ 	.ns = NS_COMMON_INIT(init_user_ns),
+ 	.uid_map = {
+ 		{
+diff --git a/kernel/utsname.c b/kernel/utsname.c
+index 1ebf87e24..1573a5b43 100644
+--- a/kernel/utsname.c
++++ b/kernel/utsname.c
+@@ -143,7 +143,7 @@ static struct user_namespace *utsns_owner(struct ns_common *ns)
+ 	return to_uts_ns(ns)->user_ns;
+ }
+ 
+-const struct proc_ns_operations utsns_operations = {
++__used const struct proc_ns_operations utsns_operations = {
+ 	.name		= "uts",
+ 	.get		= utsns_get,
+ 	.put		= utsns_put,
+diff --git a/lib/Makefile b/lib/Makefile
+index 0a64ea782..f58ff48f2 100644
+--- a/lib/Makefile
++++ b/lib/Makefile
+@@ -33,6 +33,8 @@ KASAN_SANITIZE_string.o := n
+ CFLAGS_string.o += -fno-stack-protector
+ endif
+ 
++CFLAGS_string.o += $(DISABLE_LTO_GCC)
++
+ lib-y := ctype.o string.o vsprintf.o cmdline.o \
+ 	 rbtree.o radix-tree.o timerqueue.o xarray.o \
+ 	 maple_tree.o idr.o extable.o irq_regs.o argv_split.o \
+diff --git a/mm/kasan/generic.c b/mm/kasan/generic.c
+index 3532a41ce..2bb33b3c7 100644
+--- a/mm/kasan/generic.c
++++ b/mm/kasan/generic.c
+@@ -165,7 +165,7 @@ static __always_inline bool memory_is_poisoned(const void *addr, size_t size)
+ 		case 16:
+ 			return memory_is_poisoned_16(addr);
+ 		default:
+-			BUILD_BUG();
++			break;
+ 		}
+ 	}
+ 
+diff --git a/mm/kasan/shadow.c b/mm/kasan/shadow.c
+index d286e0a04..6d0bd7aef 100644
+--- a/mm/kasan/shadow.c
++++ b/mm/kasan/shadow.c
+@@ -48,7 +48,7 @@ EXPORT_SYMBOL(__kasan_check_write);
+  * these, so that non-instrumented files can safely consider them as builtins.
+  */
+ #undef memset
+-void *memset(void *addr, int c, size_t len)
++__used void *memset(void *addr, int c, size_t len)
+ {
+ 	if (!kasan_check_range(addr, len, true, _RET_IP_))
+ 		return NULL;
+@@ -58,7 +58,7 @@ void *memset(void *addr, int c, size_t len)
+ 
+ #ifdef __HAVE_ARCH_MEMMOVE
+ #undef memmove
+-void *memmove(void *dest, const void *src, size_t len)
++__used void *memmove(void *dest, const void *src, size_t len)
+ {
+ 	if (!kasan_check_range(src, len, false, _RET_IP_) ||
+ 	    !kasan_check_range(dest, len, true, _RET_IP_))
+@@ -69,7 +69,7 @@ void *memmove(void *dest, const void *src, size_t len)
+ #endif
+ 
+ #undef memcpy
+-void *memcpy(void *dest, const void *src, size_t len)
++__used void *memcpy(void *dest, const void *src, size_t len)
+ {
+ 	if (!kasan_check_range(src, len, false, _RET_IP_) ||
+ 	    !kasan_check_range(dest, len, true, _RET_IP_))
+diff --git a/net/ipv4/tcp_ipv4.c b/net/ipv4/tcp_ipv4.c
+index be4f4e628..ec6305710 100644
+--- a/net/ipv4/tcp_ipv4.c
++++ b/net/ipv4/tcp_ipv4.c
+@@ -3658,6 +3658,9 @@ static struct pernet_operations __net_initdata tcp_sk_ops = {
+ #if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_PROC_FS)
+ DEFINE_BPF_ITER_FUNC(tcp, struct bpf_iter_meta *meta,
+ 		     struct sock_common *sk_common, uid_t uid)
++/* Keep the dummy function in BTF: GCC LTO -fwhole-program drops it otherwise. */
++extern int bpf_iter_tcp(struct bpf_iter_meta *meta,
++			 struct sock_common *sk_common, uid_t uid) __used;
+ 
+ #define INIT_BATCH_SZ 16
+ 
+diff --git a/net/ipv4/udp.c b/net/ipv4/udp.c
+index 10fb54148..79cb1238a 100644
+--- a/net/ipv4/udp.c
++++ b/net/ipv4/udp.c
+@@ -3894,6 +3894,9 @@ static struct pernet_operations __net_initdata udp_sysctl_ops = {
+ #if defined(CONFIG_BPF_SYSCALL) && defined(CONFIG_PROC_FS)
+ DEFINE_BPF_ITER_FUNC(udp, struct bpf_iter_meta *meta,
+ 		     struct udp_sock *udp_sk, uid_t uid, int bucket)
++/* Keep the dummy function in BTF: GCC LTO -fwhole-program drops it otherwise. */
++extern int bpf_iter_udp(struct bpf_iter_meta *meta,
++			 struct udp_sock *udp_sk, uid_t uid, int bucket) __used;
+ 
+ static int bpf_iter_udp_realloc_batch(struct bpf_udp_iter_state *iter,
+ 				      unsigned int new_batch_sz, gfp_t flags)
+diff --git a/net/socket.c b/net/socket.c
+index d32eb37e1..729ffd210 100644
+--- a/net/socket.c
++++ b/net/socket.c
+@@ -1804,7 +1804,12 @@ struct file *__sys_socket_file(int family, int type, int protocol)
+ 
+ __bpf_hook_start();
+ 
+-__weak noinline int update_socket_protocol(int family, int type, int protocol)
++/*
++ * __noipa: without it GCC LTO creates only an '.isra' clone of this static
++ * function, so pahole cannot find the 'update_socket_protocol' symbol and
++ * BTF_ID(func, update_socket_protocol) resolves to 0.
++ */
++__weak noinline __noipa int update_socket_protocol(int family, int type, int protocol)
+ {
+ 	return protocol;
+ }
+diff --git a/scripts/Makefile.btf b/scripts/Makefile.btf
+index 8cd8c88d4..424c7ff20 100644
+--- a/scripts/Makefile.btf
++++ b/scripts/Makefile.btf
+@@ -14,7 +14,18 @@ pahole-flags-$(call test-ge, $(pahole-ver), 125)	+= --skip_encoding_btf_inconsis
+ else
+ 
+ # Switch to using --btf_features for v1.26 and later.
++#
++# GCC LTO emits empty DW_TAG_subprogram DIEs that only have DW_AT_abstract_origin
++# (no DW_AT_name, no DW_AT_low_pc, no children) in its artificial CUs. pahole
++# treats them as 0-argument instances of the referenced function and, with
++# 'consistent_func', marks the real definition as having an inconsistent
++# prototype and drops it from BTF. Do not request 'consistent_func' when
++# building with GCC LTO so that those functions stay in BTF.
++ifdef CONFIG_LTO_GCC
++pahole-flags-$(call test-ge, $(pahole-ver), 126)  = -j$(JOBS) --btf_features=encode_force,var,float,enum64,decl_tag,type_tag,optimized_func
++else
+ pahole-flags-$(call test-ge, $(pahole-ver), 126)  = -j$(JOBS) --btf_features=encode_force,var,float,enum64,decl_tag,type_tag,optimized_func,consistent_func
++endif
+ 
+ pahole-flags-$(call test-ge, $(pahole-ver), 131) += --btf_features=layout
+ 
+diff --git a/scripts/Makefile.build b/scripts/Makefile.build
+index ba26f9e62..a8ccea70e 100644
+--- a/scripts/Makefile.build
++++ b/scripts/Makefile.build
+@@ -300,7 +300,7 @@ endif
+ 
+ # Built-in and composite module parts
+ $(obj)/%.o: $(obj)/%.c $(recordmcount_source) FORCE
+-	$(call if_changed_rule,cc_o_c)
++	+$(call if_changed_rule,cc_o_c)
+ 	$(call cmd,force_checksrc)
+ 
+ # To make this rule robust against "Argument list too long" error,
+@@ -312,7 +312,8 @@ $(obj)/%.mod: FORCE
+ 	$(call if_changed,mod)
+ 
+ quiet_cmd_cc_lst_c = MKLST   $@
+-      cmd_cc_lst_c = $(CC) $(c_flags) -g -c -o $*.o $< && \
++      cmd_cc_lst_c = $(if $(CONFIG_LTO),$(warning Listing in LTO mode does not match final binary)) \
++		     $(CC) $(c_flags) -g -c -o $*.o $< && \
+ 		     $(CONFIG_SHELL) $(srctree)/scripts/makelst $*.o \
+ 				     System.map $(OBJDUMP) > $@
+ 
+@@ -530,8 +531,8 @@ $(obj)/modules.order: $(obj-m) FORCE
+ $(obj)/lib.a: $(lib-y) FORCE
+ 	$(call if_changed,ar)
+ 
+-quiet_cmd_ld_multi_m = LD [M]  $@
+-      cmd_ld_multi_m = $(LD) $(ld_flags) -r -o $@ @$< $(cmd_objtool)
++quiet_cmd_ld_multi_m = LDFINAL [M]  $@
++      cmd_ld_multi_m = $(LDFINAL) $(ld_flags) -r -o $@ @$< $(cmd_objtool)
+ 
+ define rule_ld_multi_m
+ 	$(call cmd_and_savecmd,ld_multi_m)
+@@ -541,7 +542,7 @@ endef
+ $(multi-obj-m): private objtool-enabled := $(delay-objtool)
+ $(multi-obj-m): private part-of-module := y
+ $(multi-obj-m): %.o: %.mod FORCE
+-	$(call if_changed_rule,ld_multi_m)
++	+$(call if_changed_rule,ld_multi_m)
+ $(call multi_depend, $(multi-obj-m), .o, -objs -y -m)
+ 
+ # Add intermediate targets:
+diff --git a/scripts/Makefile.lib b/scripts/Makefile.lib
+index b218b1f9b..08dd1710e 100644
+--- a/scripts/Makefile.lib
++++ b/scripts/Makefile.lib
+@@ -215,7 +215,7 @@ objtool-args = $(objtool-args-y)					\
+ 	$(if $(delay-objtool), --link)					\
+ 	$(if $(part-of-module), --module)
+ 
+-delay-objtool := $(or $(CONFIG_LTO_CLANG),$(CONFIG_X86_KERNEL_IBT),$(CONFIG_KLP_BUILD))
++delay-objtool := $(or $(CONFIG_LTO),$(CONFIG_X86_KERNEL_IBT),$(CONFIG_KLP_BUILD))
+ 
+ cmd_objtool = $(if $(objtool-enabled), ; $(objtool) $(objtool-args) $@)
+ cmd_gen_objtooldep = $(if $(objtool-enabled), { echo ; echo '$@: $$(wildcard $(objtool))' ; } >> $(dot-target).cmd)
+@@ -250,11 +250,11 @@ endef
+ # ===========================================================================
+ # These are shared by some Makefile.* files.
+ 
+-ifdef CONFIG_LTO_CLANG
+-# Run $(LD) here to convert LLVM IR to ELF in the following cases:
++ifdef CONFIG_LTO
++# Run $(LDFINAL) here to convert LLVM IR / GIMPLE to ELF in the following cases:
+ #  - when this object needs objtool processing, as objtool cannot process LLVM IR
+ #  - when this is a single-object module, as modpost cannot process LLVM IR
+-cmd_ld_single = $(if $(objtool-enabled)$(is-single-obj-m), ; $(LD) $(ld_flags) -r -o $(tmp-target) $@; mv $(tmp-target) $@)
++cmd_ld_single = $(if $(objtool-enabled)$(is-single-obj-m), ; $(LDFINAL) $(ld_flags) -r -o $(tmp-target) $@; mv $(tmp-target) $@)
+ endif
+ 
+ ifdef CONFIG_LTO_CLANG_THIN_DIST
+diff --git a/scripts/Makefile.lto b/scripts/Makefile.lto
+new file mode 100644
+index 000000000..ccfb0c89a
+--- /dev/null
++++ b/scripts/Makefile.lto
+@@ -0,0 +1,43 @@
++#
++# Support for gcc link time optimization
++#
++
++DISABLE_LTO_GCC :=
++export DISABLE_LTO_GCC
++
++ifdef CONFIG_LTO_GCC
++	CC_FLAGS_LTO_GCC := -flto -flto-toplevel-asm-heuristics -fno-builtin-sprintf
++	DISABLE_LTO_GCC := -fno-lto
++
++	KBUILD_CFLAGS += ${CC_FLAGS_LTO_GCC}
++
++	CC_FLAGS_LTO := -flto
++	export CC_FLAGS_LTO
++
++	lto-flags-y := -flinker-output=nolto-rel -flto=jobserver -flto-toplevel-asm-heuristics -fno-builtin-sprintf
++	lto-flags-y += -fwhole-program
++
++	lto-flags-$(CONFIG_LTO_CP_CLONE) += -fipa-cp-clone
++
++	# allow extra flags from command line
++	lto-flags-y += ${LTO_EXTRA_CFLAGS}
++
++	# For LTO we need to use gcc to do the linking, not ld
++	# directly. Use a wrapper to convert the ld command line
++	# to gcc
++	LDFINAL := ${CONFIG_SHELL} ${srctree}/scripts/gcc-ld \
++                  ${lto-flags-y}
++
++	# LTO gcc creates a lot of files in TMPDIR, and with /tmp as tmpfs
++	# it's easy to drive the machine OOM. Use the object directory
++	# instead for temporaries.
++	# This has the drawback that there might be some junk more visible
++	# after interrupted compilations, but you would have that junk
++	# there anyways in /tmp.
++	TMPDIR ?= $(objtree)
++	export TMPDIR
++
++	# use plugin aware tools
++	AR = $(CROSS_COMPILE)gcc-ar
++	NM = $(CROSS_COMPILE)gcc-nm
++endif # CONFIG_LTO_GCC
+diff --git a/scripts/Makefile.modfinal b/scripts/Makefile.modfinal
+index 458b56620..38a897e0a 100644
+--- a/scripts/Makefile.modfinal
++++ b/scripts/Makefile.modfinal
+@@ -62,7 +62,7 @@ endif
+ 
+ quiet_cmd_ld_ko_o = LD [M]  $@
+       cmd_ld_ko_o =							\
+-	$(LD) -r $(KBUILD_LDFLAGS)					\
++	$(LDFINAL) -r $(KBUILD_LDFLAGS)					\
+ 		$(KBUILD_LDFLAGS_MODULE) $(LDFLAGS_MODULE)		\
+ 		-T $(objtree)/scripts/module.lds -o $@ $(filter %.o, $^)
+ 
+@@ -103,14 +103,14 @@ lineinfo_ldflags_last = $(filter --be8 --build-id --build-id=%,		\
+ 
+       cmd_ld_ko_o =							\
+ 	rm -f $@.lineinfo_pre $@.lineinfo.o;				\
+-	$(LD) -r $(KBUILD_LDFLAGS)					\
++	$(LDFINAL) -r $(KBUILD_LDFLAGS)					\
+ 		$(filter-out $(lineinfo_ldflags_last),			\
+ 			     $(lineinfo_ldflags_all))			\
+ 		-T $(objtree)/scripts/module.lds			\
+ 		-o $@.lineinfo_pre $(filter %.o, $^);			\
+ 	$(CONFIG_SHELL) $(srctree)/scripts/gen-mod-lineinfo.sh		\
+ 		$@.lineinfo_pre $@.lineinfo.o;				\
+-	$(LD) -r $(KBUILD_LDFLAGS) $(lineinfo_ldflags_last) -o $@	\
++	$(LDFINAL) -r $(KBUILD_LDFLAGS) $(lineinfo_ldflags_last) -o $@	\
+ 		$$(test -f $@.lineinfo.o && echo $@.lineinfo.o)		\
+ 		$@.lineinfo_pre;					\
+ 	rm -f $@.lineinfo_pre $@.lineinfo.o
+diff --git a/scripts/Makefile.vmlinux b/scripts/Makefile.vmlinux
+index fddd3a3bc..8b7fda403 100644
+--- a/scripts/Makefile.vmlinux
++++ b/scripts/Makefile.vmlinux
+@@ -64,7 +64,8 @@ ARCH_POSTLINK := $(wildcard $(srctree)/arch/$(SRCARCH)/Makefile.postlink)
+ 
+ # Final link of vmlinux with optional arch pass after final link
+ cmd_link_vmlinux =							\
+-	$< "$(LD)" "$(KBUILD_LDFLAGS)" "$(LDFLAGS_vmlinux)" "$@";	\
++	$< "$(LD)" "$(LDFINAL)" "$(KBUILD_LDFLAGS)"			\
++	"$(LDFLAGS_vmlinux)" "$@";	\
+ 	$(if $(ARCH_POSTLINK), $(MAKE) -f $(ARCH_POSTLINK) $@, true)
+ 
+ targets += vmlinux.unstripped .vmlinux.export.o
+diff --git a/scripts/Makefile.vmlinux_o b/scripts/Makefile.vmlinux_o
+index 0b37bd5dc..cfec74621 100644
+--- a/scripts/Makefile.vmlinux_o
++++ b/scripts/Makefile.vmlinux_o
+@@ -57,9 +57,9 @@ objtool-args = $(vmlinux-objtool-args-y) --link
+ 
+ vmlinux-o-ld-args-$(CONFIG_BUILTIN_MODULE_RANGES)	+= -Map=$@.map
+ 
+-quiet_cmd_ld_vmlinux.o = LD      $@
++quiet_cmd_ld_vmlinux.o = LDFINAL $@
+       cmd_ld_vmlinux.o = \
+-	$(LD) ${KBUILD_LDFLAGS} -r -o $@ \
++	$(LDFINAL) ${KBUILD_LDFLAGS} -r -o $@ \
+ 	$(vmlinux-o-ld-args-y) \
+ 	$(addprefix -T , $(initcalls-lds)) \
+ 	--whole-archive vmlinux.a --no-whole-archive \
+@@ -76,7 +76,7 @@ endef
+ 
+ 
+ vmlinux.o: $(initcalls-lds) vmlinux.a $(KBUILD_VMLINUX_LIBS) FORCE
+-	$(call if_changed_rule,ld_vmlinux.o)
++	+$(call if_changed_rule,ld_vmlinux.o)
+ 
+ targets += vmlinux.o
+ 
+diff --git a/scripts/bloat-o-meter b/scripts/bloat-o-meter
+index 2af112090..eebdc3bcc 100755
+--- a/scripts/bloat-o-meter
++++ b/scripts/bloat-o-meter
+@@ -68,7 +68,7 @@ def getsizes(file, format):
+                 if name == "linux_banner": continue
+                 if name == "vermagic": continue
+                 # statics and some other optimizations adds random .NUMBER
+-                name = re_NUMBER.sub('', name)
++                name = re_NUMBER.sub('', name).replace(".lto_priv", "")
+                 sym[name] = sym.get(name, 0) + int(size, 16)
+     return sym
+ 
+diff --git a/scripts/check-function-names.sh b/scripts/check-function-names.sh
+index 94883e690..bbf012bf0 100755
+--- a/scripts/check-function-names.sh
++++ b/scripts/check-function-names.sh
+@@ -13,7 +13,10 @@ if [ ! -f "$objfile" ]; then
+ 	exit 1
+ fi
+ 
+-bad_symbols=$(${NM:-nm} -p "$objfile" | awk '$2 ~ /^[TtWw]$/ {print $3}' |
++# GCC LTO creates weak source file name symbols like exit.c.f9e56f42; they are
++# not real functions, so ignore them (same filter as kallsyms-sysmap.c).
++bad_symbols=$(${NM:-nm} -p "$objfile" |
++	      awk '$2 ~ /^[TtWw]$/ && !($2 == "W" && $3 ~ /\.c\./) {print $3}' |
+ 	      grep -E '^(startup|exit|split|unlikely|hot|unknown)(\.|$)')
+ 
+ if [ -n "$bad_symbols" ]; then
+diff --git a/scripts/gcc-ld b/scripts/gcc-ld
+new file mode 100755
+index 000000000..b15f0b177
+--- /dev/null
++++ b/scripts/gcc-ld
+@@ -0,0 +1,40 @@
++#!/bin/sh
++# SPDX-License-Identifier: GPL-2.0
++# run gcc with ld options
++# used as a wrapper to execute link time optimizations
++# yes virginia, this is not pretty
++
++ARGS="-nostdlib -no-pie"
++
++for j in "$@" ; do
++	if [ "$j" = -v ] ; then
++		exec `$CC -print-prog-name=ld` -v
++	fi
++done
++
++while [ "$1" != "" ] ; do
++	case "$1" in
++	-save-temps*|-m32|-m64) N="$1" ;;
++	-r) N="$1" ;;
++	-flinker-output*) N="$1" ;;
++	-[Wg]*) N="$1" ;;
++	-[olv]|-[Ofd]*|-nostdlib) N="$1" ;;
++	--end-group|--start-group|--whole-archive|--no-whole-archive|\
++--no-undefined|--hash-style*|--build-id*|--eh-frame-hdr|-Bsymbolic)
++		 N="-Wl,$1" ;;
++	-[RTFGhIezcbyYu]*|\
++--script|--defsym|-init|-Map|--oformat|-rpath|\
++-rpath-link|--sort-section|--section-start|-Tbss|-Tdata|-Ttext|-soname|\
++--version-script|--dynamic-list|--version-exports-symbol|--wrap|-m|-z)
++		A="$1" ; shift ; N="-Wl,$A,$1" ;;
++	-[m]*) N="$1" ;;
++	-*) N="-Wl,$1" ;;
++	*)  N="$1" ;;
++	esac
++	ARGS="$ARGS $N"
++	shift
++done
++
++[ -n "$V" ] && echo >&2 $CC $ARGS
++
++exec $CC $ARGS
+diff --git a/scripts/kallsyms-sysmap.c b/scripts/kallsyms-sysmap.c
+index 1cb3b1775..5dcd0344f 100644
+--- a/scripts/kallsyms-sysmap.c
++++ b/scripts/kallsyms-sysmap.c
+@@ -104,6 +104,10 @@ static bool sysmap_omits(const char *name, char type)
+ 	if (type == 'a' || type == 'N' || type == 'U' || type == 'w')
+ 		return true;
+ 
++	/* GCC LTO: weak source file name symbols like head64.c.552cf5a6 */
++	if (type == 'W' && strstr(name, ".c."))
++		return true;
++
+ 	for (i = 0; i < ARRAY_SIZE(sysmap_omit_prefixes); i++)
+ 		if (string_starts_with(name, sysmap_omit_prefixes[i]))
+ 			return true;
+diff --git a/scripts/link-vmlinux.sh b/scripts/link-vmlinux.sh
+index e3b416fb1..8ddec7624 100755
+--- a/scripts/link-vmlinux.sh
++++ b/scripts/link-vmlinux.sh
+@@ -29,9 +29,10 @@
+ set -e
+ 
+ LD="$1"
+-KBUILD_LDFLAGS="$2"
+-LDFLAGS_vmlinux="$3"
+-VMLINUX="$4"
++LDFINAL="$2"
++KBUILD_LDFLAGS="$3"
++LDFLAGS_vmlinux="$4"
++VMLINUX="$5"
+ 
+ is_enabled() {
+ 	grep -q "^$1=y" include/config/auto.conf
+@@ -60,7 +61,7 @@ vmlinux_link()
+ 	# skip output file argument
+ 	shift
+ 
+-	if is_enabled CONFIG_LTO_CLANG || is_enabled CONFIG_X86_KERNEL_IBT ||
++	if is_enabled CONFIG_LTO || is_enabled CONFIG_X86_KERNEL_IBT ||
+ 	   is_enabled CONFIG_KLP_BUILD; then
+ 		# Use vmlinux.o instead of performing the slow LTO link again.
+ 		objs=vmlinux.o
+@@ -84,7 +85,7 @@ vmlinux_link()
+ 		ldlibs="-lutil -lrt -lpthread"
+ 	else
+ 		wl=
+-		ld="${LD}"
++		ld="${LDFINAL}"
+ 		ldflags="${KBUILD_LDFLAGS} ${LDFLAGS_vmlinux}"
+ 		ldlibs=
+ 	fi
+diff --git a/scripts/mod/Makefile b/scripts/mod/Makefile
+index fbd5099e0..a04629479 100644
+--- a/scripts/mod/Makefile
++++ b/scripts/mod/Makefile
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0
+ CFLAGS_REMOVE_empty.o += $(CC_FLAGS_LTO)
++CFLAGS_REMOVE_empty.o += $(CC_FLAGS_LTO_GCC)
+ 
+ hostprogs-always-y	+= modpost mk_elfconfig
+ always-y		+= empty.o
+@@ -8,6 +9,8 @@ modpost-objs	:= modpost.o file2alias.o sumversion.o symsearch.o
+ 
+ devicetable-offsets-file := devicetable-offsets.h
+ 
++$(obj)/devicetable-offsets.s: KBUILD_CFLAGS += $(DISABLE_LTO_GCC)
++
+ $(obj)/$(devicetable-offsets-file): $(obj)/devicetable-offsets.s FORCE
+ 	$(call filechk,offsets,__DEVICETABLE_OFFSETS_H__)
+ 
+diff --git a/scripts/mod/modpost.c b/scripts/mod/modpost.c
+index 811a45b6e..f0e0d4b83 100644
+--- a/scripts/mod/modpost.c
++++ b/scripts/mod/modpost.c
+@@ -769,6 +769,7 @@ static const char *const section_white_list[] =
+ 	".cmem*",			/* EZchip */
+ 	".fmt_slot*",			/* EZchip */
+ 	".gnu.lto*",
++	".gnu.debuglto_.*",
+ 	".discard.*",
+ 	".llvm.call-graph-profile",	/* call graph */
+ 	"__llvm_covfun",
+@@ -976,7 +977,7 @@ static int secref_whitelist(const char *fromsec, const char *fromsym,
+ 	/* symbols in data sections that may refer to any init/exit sections */
+ 	if (match(fromsec, PATTERNS(DATA_SECTIONS)) &&
+ 	    match(tosec, PATTERNS(ALL_INIT_SECTIONS, ALL_EXIT_SECTIONS)) &&
+-	    match(fromsym, PATTERNS("*_ops", "*_ops.llvm.*", "*_console")))
++	    match(fromsym, PATTERNS("*_ops", "*_ops.llvm.*", "*_ops.lto_priv.*", "*_probe.lto_priv.*", "*_console", "*_console.lto_priv.*")))
+ 		return 0;
+ 
+ 	/* Check for pattern 3 */
+diff --git a/tools/include/linux/static_call_types.h b/tools/include/linux/static_call_types.h
+index ac55bc966..c63040b84 100644
+--- a/tools/include/linux/static_call_types.h
++++ b/tools/include/linux/static_call_types.h
+@@ -37,7 +37,7 @@ struct static_call_site {
+ };
+ 
+ #define DECLARE_STATIC_CALL(name, func)					\
+-	extern struct static_call_key STATIC_CALL_KEY(name);		\
++	extern __visible struct static_call_key STATIC_CALL_KEY(name);		\
+ 	extern typeof(func) STATIC_CALL_TRAMP(name);
+ 
+ #ifdef CONFIG_HAVE_STATIC_CALL

@@ -1,7 +1,7 @@
 # linux-zen1th
 
 自用的最尖端內核：**linux-next 尖端 ⊕ BORE(CachyOS) ⊕ zen-kernel ⊕ xanmod ⊕ lily(archlinuxcn) ⊕ cjktty**，
-編譯工具鏈 **clang + lld + LTO（`LLVM=1`）**（全部 FullLTO：`ZEN1TH_LTO` 只接受 `full`，
+編譯工具鏈 **clang + lld + LTO（`LLVM=1`）**（預設 `ZEN1TH_LTO=full`＝clang FullLTO；`gcc`＝GCC LTO／`CONFIG_LTO_GCC`，補丁 `ci/gcc-lto-7.4.patch`，
 已在 GitHub 免費 16GB runner 搭配 32GB swap file 建置成功，數字見下方「已知代價」）；
 編譯目標 **znver3**（本機 xiaoxin：Ryzen 5 5600U／Zen 3），模組按本機硬件精簡（localmodconfig + keep.fragment）。
 CI 上**不開** `CONFIG_X86_NATIVE_CPU`：那會對準 GitHub runner 的 CPU，編出來的內核在本機可能直接非法指令。
@@ -101,7 +101,7 @@ GitHub release asset 名稱會把 `~` 換成 `.`），由 `ci/apk-version.py` �
     產物 `linux-zen1th-…-r1.apk` 24,124,167 bytes／`-modules` 21,343,553 bytes／`-headers` 17,197,003 bytes。
     前一次 run 51300319416 其實已編完 FullLTO 的 vmlinux 與 modules，只因為分段後漏掉 `bzImage` 目標而失敗，
     已在 commit 0633ba7ee 補上。
-  - 全部使用 FullLTO（`ZEN1TH_LTO` 只接受 `full`），workflow 的 `lto` 輸入也只有 `full`。
+  - 預設全部使用 Clang FullLTO（`ZEN1TH_LTO=full`）；workflow 的 `lto` 輸入另有 `gcc`（GCC LTO，`CONFIG_LTO_GCC=y`）。
 - 用 `linux-zen1th-headers` 編譯外部模組時，內附的 `tools/objtool/objtool` 是在 Arch CI 容器編的，
   動態相依 `libxxhash.so.0`（以及 libelf／libsframe／libz／libzstd）；xiaoxin 已從源碼（xxHash 0.8.4，
   `-O3 -march=znver3`）編好 `libxxhash-0.8.4-r0.apk` 安裝在 `/usr/lib/libxxhash.so.0`。
