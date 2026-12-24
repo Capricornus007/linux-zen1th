@@ -207,7 +207,12 @@ mk -j"$JOBS" KCFLAGS=-O3 modules
 mk -j"$JOBS" KCFLAGS=-O3 bzImage
 
 log "產物自檢（ZFS 內建符號）"
-grep -q ' zfs_init$' System.map || fail "System.map 找不到 zfs_init（ZFS 沒編進核心）"
+# GCC LTO 會把只被內部呼叫的全域函式 inline／改名，zfs_init 不一定以原名留在
+# System.map（run 51637517474：GCC LTO 建置成功、bzImage ready，但 grep
+# ' zfs_init$' 失敗）。改統計所有含 zfs 的符號（clang 版 4215 個），避免誤判。
+zfs_syms=$(grep -cE ' [A-Za-z0-9_.]*zfs[A-Za-z0-9_.]*$' System.map || true)
+log "System.map 內 ZFS 相關符號數：${zfs_syms:-0}（zfs_init：$(grep -c ' zfs_init' System.map || true)）"
+[ "${zfs_syms:-0}" -gt 100 ] || fail "System.map 內 ZFS 符號只有 ${zfs_syms:-0} 個（ZFS 沒編進核心）"
 [ -s arch/x86/boot/bzImage ] || fail "找不到 arch/x86/boot/bzImage（bzImage 沒產生）"
 
 log "安裝 staging（image／modules／headers）"

@@ -251,8 +251,12 @@ jobs:
             *) echo "ZEN1TH_LTO 只允許 full 或 gcc（收到：${ZEN1TH_LTO}）"; exit 1;;
           esac
           grep -qxF "$ltoopt" "$cfg" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-full}）"; exit 1; }
-          grep -q ' zfs_init$' "/home/builder-apk-stage/img/boot/System.map-$KERNEL_RELEASE" \
-            || { echo "System.map 找不到 zfs_init（ZFS 沒編進核心）"; exit 1; }
+          # GCC LTO 會 inline／改名只被內部呼叫的全域函式（zfs_init 不一定以原名存在），
+          # 改統計所有含 zfs 的符號；clang FullLTO 版為 4215 個。
+          zfs_syms=$(grep -cE ' [A-Za-z0-9_.]*zfs[A-Za-z0-9_.]*$' "/home/builder-apk-stage/img/boot/System.map-$KERNEL_RELEASE" || true)
+          echo "System.map 內 ZFS 相關符號數：${zfs_syms:-0}（zfs_init：$(grep -c ' zfs_init' "/home/builder-apk-stage/img/boot/System.map-$KERNEL_RELEASE" || true)）"
+          [ "${zfs_syms:-0}" -gt 100 ] \
+            || { echo "System.map 內 ZFS 符號只有 ${zfs_syms:-0} 個（ZFS 沒編進核心）"; exit 1; }
           if [ -n "$(find /home/builder-apk-stage/mods \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit)" ]; then
             echo "modules 內仍有 pcspkr／snd-pcsp 模組"; exit 1
           fi
