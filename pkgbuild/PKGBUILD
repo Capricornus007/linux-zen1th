@@ -2,7 +2,7 @@
 # linux-zen1th —— 一切去尖端：
 #   基座 = linux-next（torvalds next 尖端，merge-bot 每日合入；補丁全部已合入整合分支）
 #   ⊕ BORE（CachyOS sched 補丁）⊕ zen-kernel ⊕ xanmod ⊕ cjktty
-#   編譯工具鏈 = clang 24 + lld 24 + LTO（clang 24 工具鏈取自本倉 llvm-24-toolchain release；全部 FullLTO，ZEN1TH_LTO 只接受 full）
+#   編譯工具鏈 = clang 24 + lld 24 + LTO（clang 24 工具鏈取自本倉 llvm-24-toolchain release；ZEN1TH_LTO=full 預設，gcc＝GCC LTO／CONFIG_LTO_GCC）
 #   主控台字型：CJK = cjktty 的 Unifont（16x16／32x32），英數 = Spleen
 #                 （merge-bot 用 ci/fonts/merge-spleen.py 併入，prepare 再自檢）
 #   外加 ZFS 核心模組（OpenZFS master + Linux 7.4 適配補丁，獨立 split 套件）
@@ -31,7 +31,7 @@ arch=(x86_64)
 url="https://github.com/$_RepoOwner/linux-zen1th"
 license=(GPL2)
 makedepends=(git bc flex bison openssl python perl rsync cpio kmod zstd
-             clang lld llvm pahole libtirpc)
+             clang lld llvm gcc pahole libtirpc)
 options=(!debug)
 source=(
   "git+https://github.com/$_RepoOwner/linux-zen1th.git#branch=$_integration_branch"
@@ -39,10 +39,19 @@ source=(
   "zfs-master.tar.gz::https://github.com/openzfs/zfs/archive/refs/heads/master.tar.gz"
   "llvm24-dist.tar.zst::https://github.com/$_RepoOwner/linux-zen1th/releases/download/llvm-24-toolchain/llvm24-dist.tar.zst"
 )
-sha256sums=('SKIP' 'SKIP' 'f7be794488272fc29864260e19503ffd1148fb92659655245ae3dd2c1b17e279')
+sha256sums=('SKIP' 'SKIP' 'e76b79f0439a931c540a56a8efaffb95eea186825f98aea7856827419fb33c49')
 # 工具鏈壓縮檔由 prepare() 自己解到 $srcdir/llvm24-dist，不讓 makepkg 自動解壓
 noextract=(llvm24-dist.tar.zst)
 _srcname=linux-zen1th
+# LTO 模式：full＝clang 24 + lld + FullLTO（預設）；gcc＝GCC + GNU ld + LTO（CONFIG_LTO_GCC）。
+# makepkg 的 run_function_safe 在子 shell 跑 prepare()/build()，所以 _mk 每次自己從
+# ZEN1TH_LTO 決定旗標，不依賴 prepare() 設的變數。
+_mk() {
+  case "${ZEN1TH_LTO:-full}" in
+    gcc) make CC=gcc "$@" ;;
+    *)   make LLVM="$_llvm" "$@" ;;
+  esac
+}
 
 pkgver() {
   cd "$srcdir/$_srcname"
@@ -80,6 +89,20 @@ prepare() {
   "$_llvm/ld.lld" --version | head -1
   cd "$_srcname"
   echo "=== zen1th prepare @ $(git rev-parse --short HEAD) ==="
+  local lto="${ZEN1TH_LTO:-full}"
+  case "$lto" in
+    full|gcc) ;;
+    *) echo "ZEN1TH_LTO 只允許 full（clang FullLTO）或 gcc（GCC LTO）；收到：$lto"; return 1 ;;
+  esac
+  if [ "$lto" = gcc ]; then
+    echo "=== 套用 GCC LTO 補丁（ci/gcc-lto-7.4.patch）==="
+    [ -s ci/gcc-lto-7.4.patch ] || { echo "找不到 GCC LTO 補丁：ci/gcc-lto-7.4.patch"; return 1; }
+    if patch -Np1 -R --dry-run -s < ci/gcc-lto-7.4.patch >/dev/null 2>&1; then
+      echo "GCC LTO 補丁已套用：ci/gcc-lto-7.4.patch"
+    else
+      patch -Np1 < ci/gcc-lto-7.4.patch || { echo "GCC LTO 補丁套用失敗：ci/gcc-lto-7.4.patch"; return 1; }
+    fi
+  fi
   # 核心 release 與套件 pkgver 同源（只有 '-' vs '.' 的差異）
   echo "${_localversion}" > localversion.20-pkgname
 
@@ -102,7 +125,7 @@ PY
 
   echo "--- config：用戶機底 + localmodconfig 精簡 + KEEP 補回 + znver3 ---"
   cp config/zen1th-x86_64.baseconfig .config
-  make LLVM="$_llvm" LSMOD=ci/lsmod.list localmodconfig
+  _mk LSMOD=ci/lsmod.list localmodconfig
   local opt line
   while IFS= read -r line; do
     case "$line" in
@@ -128,20 +151,26 @@ PY
   # 排在 CONFIG 的 -O2 之後，會蓋過去），見 build()。
   scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
   # 2026-12-22：改 clang + lld + LTO（LLVM=1）。7.4 上游只有 Clang LTO
-  # （LTO_NONE／LTO_CLANG_FULL／LTO_CLANG_THIN／LTO_CLANG_THIN_DIST），沒有 GCC LTO。
+  # （LTO_NONE／LTO_CLANG_FULL／LTO_CLANG_THIN／LTO_CLANG_THIN_DIST），沒有 GCC LTO；
+  # GCC 模式由 ci/gcc-lto-7.4.patch 補上 CONFIG_LTO_GCC（見 prepare 開頭）。
   # 2026-12-23：完全拋棄 ThinLTO，只接受 FullLTO（使用者在 GitHub 16GB runner 已實測成功）。
-  local lto="${ZEN1TH_LTO:-full}"
   echo "--- LTO 模式：$lto ---"
   case "$lto" in
-    full)      scripts/config -e LTO_CLANG_FULL    -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
-    *) echo "ZEN1TH_LTO 只接受 full（使用者要求全部 FullLTO；收到：$lto）"; exit 1;;
+    full)      scripts/config -e LTO_CLANG_FULL    -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE -d LTO_GCC;;
+    gcc)       scripts/config -d LTO_CLANG_FULL    -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE -e LTO_GCC;;
+    *) echo "ZEN1TH_LTO 只允許 full 或 gcc（收到：$lto）"; return 1;;
   esac
   scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
-  make LLVM="$_llvm" olddefconfig
-  local clang_ver
-  clang_ver=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' .config)
-  echo "編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .config)（CONFIG_CLANG_VERSION=${clang_ver:-0}）"
-  [ "${clang_ver:-0}" -ge 240000 ] || { echo "核心必須用 clang 24 以上編譯（目前 CONFIG_CLANG_VERSION=${clang_ver:-0}）"; exit 1; }
+  _mk olddefconfig
+  echo "編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .config)"
+  if [ "$lto" = gcc ]; then
+    grep -qx 'CONFIG_CC_IS_GCC=y' .config || { echo "核心必須用 gcc 編譯（CONFIG_CC_IS_GCC 不是 y）"; return 1; }
+    grep -qx 'CONFIG_LTO_GCC=y' .config || { echo "核心必須啟用 CONFIG_LTO_GCC=y"; return 1; }
+  else
+    local clang_ver
+    clang_ver=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' .config)
+    [ "${clang_ver:-0}" -ge 240000 ] || { echo "核心必須用 clang 24 以上編譯（目前 CONFIG_CLANG_VERSION=${clang_ver:-0}）"; exit 1; }
+  fi
 
   echo "--- Spleen 英數字形自檢（英數＝Spleen、CJK＝cjktty Unifont）---"
   python3 ci/fonts/merge-spleen.py --check \
@@ -154,7 +183,7 @@ PY
   for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS=y \
            CONFIG_BPF_SYSCALL=y CONFIG_DEBUG_INFO_BTF=y "CONFIG_TUN=m" \
            CONFIG_MZEN3=y CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y \
-           CONFIG_CC_IS_CLANG=y CONFIG_LD_IS_LLD=y CONFIG_LTO=y \
+           CONFIG_LTO=y \
            CONFIG_SCHED_BORE=y CONFIG_DRM_AMDGPU=m \
            CONFIG_RTW89_8852AE=m CONFIG_IKCONFIG=y \
            CONFIG_USB_NET_DRIVERS=m CONFIG_USB_USBNET=m CONFIG_USB_NET_CDCETHER=m \
@@ -165,8 +194,15 @@ PY
   # 本次選擇的 LTO 模式必須真的在 .config
   local ltoopt
   case "$lto" in
-    full)      ltoopt=CONFIG_LTO_CLANG_FULL=y;;
-    *) echo "ZEN1TH_LTO 只接受 full（收到：$lto）"; exit 1;;
+    full)
+      grep -qx 'CONFIG_CC_IS_CLANG=y' .config || { echo "config 自檢失敗：CONFIG_CC_IS_CLANG=y"; exit 1; }
+      grep -qx 'CONFIG_LD_IS_LLD=y' .config || { echo "config 自檢失敗：CONFIG_LD_IS_LLD=y"; exit 1; }
+      ltoopt=CONFIG_LTO_CLANG_FULL=y;;
+    gcc)
+      grep -qx 'CONFIG_CC_IS_GCC=y' .config || { echo "config 自檢失敗：CONFIG_CC_IS_GCC=y"; exit 1; }
+      grep -qx 'CONFIG_LD_IS_BFD=y' .config || { echo "config 自檢失敗：CONFIG_LD_IS_BFD=y"; exit 1; }
+      ltoopt=CONFIG_LTO_GCC=y;;
+    *) echo "ZEN1TH_LTO 只允許 full 或 gcc（收到：$lto）"; exit 1;;
   esac
   grep -qx "$ltoopt" .config || { echo "config 自檢失敗：$ltoopt"; exit 1; }
   # PC 喇叭（pcspkr）一律停用：使用者 2026-12-23 要求刪掉，不允許 olddefconfig 回選
@@ -180,7 +216,9 @@ PY
 build() {
   cd "$_srcname"
   # KCFLAGS 由 top Makefile 加在 KBUILD_CFLAGS 尾端，蓋掉 CONFIG 的 -O2。
-  make -j"${JOBS:-4}" LLVM="$_llvm" KCFLAGS=-O3
+  _mk -j"${JOBS:-4}" KCFLAGS=-O3
+  local zfsllvm=1
+  [ "${ZEN1TH_LTO:-full}" = gcc ] && zfsllvm=0
 
   echo "--- ZFS 核心模組（OpenZFS master + Linux 7.4 適配補丁）---"
   cd "$srcdir/$_zfsdir"
@@ -201,10 +239,10 @@ build() {
   sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
   ./autogen.sh
   # 只建核心模組（不建 userland／不裝 zpool 等指令）
-  KERNEL_LLVM=1 ./configure --with-config=kernel \
+  KERNEL_LLVM="$zfsllvm" ./configure --with-config=kernel \
     --with-linux="$srcdir/$_srcname" --with-linux-obj="$srcdir/$_srcname" \
     --prefix=/usr --sysconfdir=/etc --localstatedir=/var
-  make -j"${JOBS:-4}" LLVM="$_llvm"
+  _mk -j"${JOBS:-4}"
 }
 
 package_linux-zen1th() {

@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       lto:
-        description: 'LTO mode（使用者要求全部 FullLTO）'
+        description: 'LTO mode（full＝clang 24 FullLTO；gcc＝GCC LTO／CONFIG_LTO_GCC）'
         type: choice
-        options: [full]
+        options: [full, gcc]
         default: full
 permissions:
   contents: write
@@ -64,6 +64,10 @@ jobs:
           # pacman 分支：本分支的 PKGBUILD 與 apk 主分支同步。
           git clone -q --branch pacman "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" /home/builder/meta
           cp /home/builder/meta/pkgbuild/PKGBUILD /home/builder/src/PKGBUILD
+          # GCC LTO 補丁（ZEN1TH_LTO=gcc 時 PKGBUILD 會套用；zen1th 快照尚未同步時也能先有）
+          mkdir -p /home/builder/src/ci
+          [ -s /home/builder/meta/ci/gcc-lto-7.4.patch ] || { echo "::error::meta 缺少 ci/gcc-lto-7.4.patch"; exit 1; }
+          cp /home/builder/meta/ci/gcc-lto-7.4.patch /home/builder/src/ci/gcc-lto-7.4.patch
           chown -R builder:builder /home/builder/src
       - name: git 憑證改寫（private 倉）
         if: steps.check.outputs.skip != 'true'
@@ -111,15 +115,21 @@ jobs:
           # → 符號不可見 → .config 根本不寫 not-set 行），改查 MZEN3=y。
           # MZEN3 是 choice 單選，選了它 native 必然未選。
           grep -qx 'CONFIG_MZEN3=y' <<<"$cfgtext" || { echo "包內 config 非 znver3（MZEN3）"; exit 1; }
-          # 2026-12-22：clang + lld + LTO 是硬閘（GCC -O3 舊設定不得靜默回退）
-          grep -qx 'CONFIG_CC_IS_CLANG=y' <<<"$cfgtext" || { echo "包內 config 非 clang"; exit 1; }
-          grep -qx 'CONFIG_LD_IS_LLD=y' <<<"$cfgtext" || { echo "包內 config 非 lld"; exit 1; }
-          clangver=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' <<<"$cfgtext")
-          [ "${clangver:-0}" -ge 240000 ] || { echo "核心不是用 clang 24 以上編譯（CONFIG_CLANG_VERSION=${clangver:-0}）"; exit 1; }
+          # 2026-12-22：clang + lld + LTO 是硬閘（GCC -O3 舊設定不得靜默回退）；
+          # ZEN1TH_LTO=gcc 時改查 GCC + GNU ld + CONFIG_LTO_GCC。
           echo "建置編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' <<<"$cfgtext")"
           case "${ZEN1TH_LTO:-full}" in
-            full)      ltoopt=CONFIG_LTO_CLANG_FULL=y;;
-            *) echo "ZEN1TH_LTO 只接受 full（收到：${ZEN1TH_LTO}）"; exit 1;;
+            full)
+              grep -qx 'CONFIG_CC_IS_CLANG=y' <<<"$cfgtext" || { echo "包內 config 非 clang"; exit 1; }
+              grep -qx 'CONFIG_LD_IS_LLD=y' <<<"$cfgtext" || { echo "包內 config 非 lld"; exit 1; }
+              clangver=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' <<<"$cfgtext")
+              [ "${clangver:-0}" -ge 240000 ] || { echo "核心不是用 clang 24 以上編譯（CONFIG_CLANG_VERSION=${clangver:-0}）"; exit 1; }
+              ltoopt=CONFIG_LTO_CLANG_FULL=y;;
+            gcc)
+              grep -qx 'CONFIG_CC_IS_GCC=y' <<<"$cfgtext" || { echo "包內 config 非 gcc"; exit 1; }
+              grep -qx 'CONFIG_LD_IS_BFD=y' <<<"$cfgtext" || { echo "包內 config 非 GNU ld（bfd）"; exit 1; }
+              ltoopt=CONFIG_LTO_GCC=y;;
+            *) echo "ZEN1TH_LTO 只允許 full 或 gcc（收到：${ZEN1TH_LTO}）"; exit 1;;
           esac
           grep -qx "$ltoopt" <<<"$cfgtext" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-full}）"; exit 1; }
           # 主控台字型（CJK = cjktty，英數 = Spleen 併入）
