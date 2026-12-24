@@ -217,8 +217,19 @@ build() {
   cd "$_srcname"
   # KCFLAGS 由 top Makefile 加在 KBUILD_CFLAGS 尾端，蓋掉 CONFIG 的 -O2。
   _mk -j"${JOBS:-4}" KCFLAGS=-O3
-  local zfsllvm=1
-  [ "${ZEN1TH_LTO:-full}" = gcc ] && zfsllvm=0
+  # OpenZFS conftest 的編譯器必須與核心一致（同 apk 分支 ci/build-apk.sh 的註解）：
+  #   full → KERNEL_LLVM 用本倉 clang 24 前綴（不是 1＝系統 clang 23，
+  #          否則 .config 的 CONFIG_FTRACE_MCOUNT_USE_CC=y 會讓 Kbuild 加
+  #          -mrecord-mcount，clang 23 報 unsupported option）。
+  #   gcc  → KERNEL_CC=gcc（不可傳 KERNEL_LLVM=0：Kbuild Makefile:455
+  #          「Invalid value for LLVM」）。
+  local zfs_cc_env
+  if [ "${ZEN1TH_LTO:-full}" = gcc ]; then
+    zfs_cc_env="KERNEL_CC=gcc"
+  else
+    zfs_cc_env="KERNEL_LLVM=$_llvm"
+    PATH="$srcdir/llvm24-dist/bin:$PATH"
+  fi
 
   echo "--- ZFS 核心模組（OpenZFS master + Linux 7.4 適配補丁）---"
   cd "$srcdir/$_zfsdir"
@@ -239,9 +250,18 @@ build() {
   sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
   ./autogen.sh
   # 只建核心模組（不建 userland／不裝 zpool 等指令）
-  KERNEL_LLVM="$zfsllvm" ./configure --with-config=kernel \
+  if ! env $zfs_cc_env ./configure --with-config=kernel \
     --with-linux="$srcdir/$_srcname" --with-linux-obj="$srcdir/$_srcname" \
-    --prefix=/usr --sysconfdir=/etc --localstatedir=/var
+    --prefix=/usr --sysconfdir=/etc --localstatedir=/var; then
+    echo "ERROR: OpenZFS configure 失敗（$zfs_cc_env）" >&2
+    for f in build/conftest/build.log build/build.log config.log; do
+      if [ -s "$f" ]; then
+        echo "--- $f（最後 80 行）---" >&2
+        tail -n 80 "$f" >&2
+      fi
+    done
+    return 1
+  fi
   _mk -j"${JOBS:-4}"
 }
 
