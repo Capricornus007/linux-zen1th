@@ -39,7 +39,7 @@ source=(
   "zfs-master.tar.gz::https://github.com/openzfs/zfs/archive/refs/heads/master.tar.gz"
   "llvm24-dist.tar.zst::https://github.com/$_RepoOwner/linux-zen1th/releases/download/llvm-24-toolchain/llvm24-dist.tar.zst"
 )
-sha256sums=('SKIP' 'SKIP' '7fc2384a6cede7099754f8ff004c1c229f739fc7595b94cacad26286dcf5bff6')
+sha256sums=('SKIP' 'SKIP' 'f7be794488272fc29864260e19503ffd1148fb92659655245ae3dd2c1b17e279')
 # 工具鏈壓縮檔由 prepare() 自己解到 $srcdir/llvm24-dist，不讓 makepkg 自動解壓
 noextract=(llvm24-dist.tar.zst)
 _srcname=linux-zen1th
