@@ -83,11 +83,11 @@ jobs:
           d = re.search(r"-next-([0-9]{8})", nv)
           if d:
               base += "." + d.group(1)
-          print(base + suffix + "-r1")
+          print(base + suffix)
           ' 2>/dev/null || true)
           rm -rf /tmp/zen1th-check
-          echo "远端包: ${remote:-无} / 本轮期望: linux-zen1th-${want:-?}.apk"
-          if [ -n "$remote" ] && [ -n "$want" ] && [ "$remote" = "linux-zen1th-${want}.apk" ]; then
+          echo "远端包: ${remote:-无} / 本轮期望: linux-zen1th-${want:-?}.apk（含 -rN）"
+          if [ -n "$remote" ] && [ -n "$want" ] && { [ "$remote" = "linux-zen1th-${want}.apk" ] || [[ "$remote" == linux-zen1th-${want}-r*.apk ]]; }; then
             echo "版本未变，跳过本轮定时构建"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
