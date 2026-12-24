@@ -194,6 +194,13 @@ jobs:
           LLVM: /opt/llvm24-dist/bin/
         run: |
           set -euo pipefail
+          # clang 24 工具鏈也放進 PATH：OpenZFS configure 內部的 host 編譯器
+          # 探測（CC=clang）會與核心使用同一個 clang 24，而不是 Arch 系統 clang 23
+          # （run 51566747484：conftest 用系統 clang 23 報
+          # 「unsupported option '-mrecord-mcount'」）。
+          if [ "$ZEN1TH_LTO" = full ]; then
+            export PATH="/opt/llvm24-dist/bin:$PATH"
+          fi
           JOBS=$(nproc) ZEN1TH_LTO="$ZEN1TH_LTO" sh /home/builder-meta/ci/build-apk.sh \
             /home/builder-meta /home/builder-src /home/builder-zfs /home/builder-apk-stage
           sh /home/builder-meta/ci/pack-apk.sh \

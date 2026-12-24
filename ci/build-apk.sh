@@ -25,9 +25,17 @@ log() { echo "=== [$(date -u +%H:%M:%S)] $* ==="; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
 # LTO 模式：full＝clang 24 + lld + FullLTO（預設）；gcc＝GCC + GNU ld + LTO（CONFIG_LTO_GCC）。
+# ZFS_ENV 傳給 OpenZFS configure 的編譯器設定：
+#   full：KERNEL_LLVM 必須是與核心相同的 clang 24 前綴（例如 /opt/llvm24-dist/bin/）。
+#         核心 .config 由 clang 24 產生，CONFIG_FTRACE_MCOUNT_USE_CC=y 會讓 Kbuild
+#         加 -mrecord-mcount；若這裡傳 1（系統 clang 23）OpenZFS conftest 會報
+#         「unsupported option '-mrecord-mcount' for target」而 configure 失敗
+#         （run 51566747484 實錘）。
+#   gcc ：不能傳 KERNEL_LLVM=0（Kbuild 視 LLVM=0 為 Invalid value，Makefile:455），
+#         改傳 KERNEL_CC=gcc，讓 conftest 用 gcc。
 case "$LTO" in
-  full) MK_ARGS="LLVM=$LLVM"; ZFS_LLVM=1 ;;
-  gcc)  MK_ARGS="CC=gcc";     ZFS_LLVM=0 ;;
+  full) MK_ARGS="LLVM=$LLVM"; ZFS_ENV="KERNEL_LLVM=$LLVM" ;;
+  gcc)  MK_ARGS="CC=gcc";     ZFS_ENV="KERNEL_CC=gcc" ;;
   *)    fail "ZEN1TH_LTO 只允許 full（clang FullLTO）或 gcc（GCC LTO）；收到：$LTO" ;;
 esac
 mk() { make $MK_ARGS "$@"; }
@@ -129,12 +137,21 @@ sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
 ./autogen.sh
 log "核心樹 modules_prepare（OpenZFS configure 需要已準備好的標頭與 scripts）"
 (cd "$KSRC" && mk -j"$JOBS" modules_prepare)
-log "OpenZFS configure（--with-config=kernel --enable-linux-builtin）"
-KERNEL_LLVM="$ZFS_LLVM" ./configure \
+log "OpenZFS configure（--with-config=kernel --enable-linux-builtin；$ZFS_ENV）"
+if ! env $ZFS_ENV ./configure \
   --with-config=kernel \
   --with-linux="$KSRC" --with-linux-obj="$KSRC" \
   --enable-linux-builtin \
-  --prefix=/usr --sysconfdir=/etc --localstatedir=/var
+  --prefix=/usr --sysconfdir=/etc --localstatedir=/var; then
+  echo "ERROR: OpenZFS configure 失敗（$ZFS_ENV）" >&2
+  for f in build/conftest/build.log build/build.log config.log; do
+    if [ -s "$f" ]; then
+      echo "--- $f（最後 80 行）---" >&2
+      tail -n 80 "$f" >&2
+    fi
+  done
+  exit 1
+fi
 ./copy-builtin "$KSRC"
 
 cd "$KSRC"
