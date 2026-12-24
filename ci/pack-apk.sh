@@ -28,6 +28,7 @@ mkdir -p "$OUT"
 
 IMG="$OUT/linux-zen1th-$VER.apk"
 MOD="$OUT/linux-zen1th-modules-$VER.apk"
+HDR="$OUT/linux-zen1th-headers-$VER.apk"
 
 echo "=== 打包 linux-zen1th $VER（image）==="
 "$APK" --keys-dir "$KEYS" mkpkg --files "$STAGE/img" --sign-key "$KEY" \
@@ -48,16 +49,28 @@ echo "=== 打包 linux-zen1th-modules $VER（modules）==="
   --info depends:"linux-zen1th=$VER" \
   -o "$MOD"
 
+echo "=== 打包 linux-zen1th-headers $VER（headers）==="
+"$APK" --keys-dir "$KEYS" mkpkg --files "$STAGE/hdr" --sign-key "$KEY" \
+  --info name:linux-zen1th-headers --info version:"$VER" --info arch:x86_64 \
+  --info origin:linux-zen1th --info maintainer:"root <root@xiaoxin>" \
+  --info description:"Linux kernel $KREL headers and scripts for building external modules" \
+  --info license:GPL-2.0-only \
+  --info url:https://github.com/Capricornus007/linux-zen1th \
+  --info depends:"linux-zen1th=$VER" \
+  -o "$HDR"
+
 echo "=== 建立 Packages.adb（apk v3 索引）==="
 "$APK" --keys-dir "$KEYS" mkndx --sign-key "$KEY" \
-  -o "$OUT/Packages.adb" "$IMG" "$MOD"
+  -o "$OUT/Packages.adb" "$IMG" "$MOD" "$HDR"
 
 echo "=== 驗簽與索引自檢 ==="
 "$APK" --keys-dir "$KEYS" verify "$IMG" || fail "image 驗簽失敗"
 "$APK" --keys-dir "$KEYS" verify "$MOD" || fail "modules 驗簽失敗"
+"$APK" --keys-dir "$KEYS" verify "$HDR" || fail "headers 驗簽失敗"
 idx=$("$APK" --keys-dir "$KEYS" adbdump "$OUT/Packages.adb")
 printf '%s\n' "$idx" | grep -q 'name: linux-zen1th$' || fail "索引缺 linux-zen1th"
 printf '%s\n' "$idx" | grep -q 'name: linux-zen1th-modules$' || fail "索引缺 linux-zen1th-modules"
+printf '%s\n' "$idx" | grep -q 'name: linux-zen1th-headers$' || fail "索引缺 linux-zen1th-headers"
 printf '%s\n' "$idx" | grep -q "version: $VER$" || fail "索引版本不是 $VER"
 if printf '%s\n' "$idx" | grep -q 'UNTRUSTED signature'; then
   fail "索引簽章未被公鑰信任"

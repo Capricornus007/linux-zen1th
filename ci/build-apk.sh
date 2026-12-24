@@ -2,7 +2,7 @@
 # 建置 linux-zen1th 核心並整理成 apk 打包用的 staging 目錄。
 #
 # 用法：build-apk.sh <meta-dir> <kernel-src> <zfs-src> <stage-root>
-#   meta-dir   ：master 分支檢出（config/、ci/）
+#   meta-dir   ：apk 主分支檢出（config/、ci/）
 #   kernel-src ：zen1th 快照（已 clone 的 git 樹）
 #   zfs-src    ：已解壓的 OpenZFS master（尚未套 ci/zfs/*.patch）
 #   stage-root ：輸出 staging（img/、mods/、info.txt）
@@ -17,6 +17,8 @@ ZFSRC=${3:?zfs-src}
 STAGE=${4:?stage-root}
 JOBS=${JOBS:-$(nproc)}
 LTO=${ZEN1TH_LTO:-full}
+# LLVM=1 使用系統 clang；也可指定工具鏈前綴（例如 /opt/llvm24-dist/bin/）以固定用 clang 24。
+LLVM=${LLVM:-1}
 LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
 
 log() { echo "=== [$(date -u +%H:%M:%S)] $* ==="; }
@@ -24,13 +26,32 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 
 cd "$KSRC"
 log "zen1th 快照 $(git rev-parse HEAD)"
-SHORT=$(git rev-parse --short=12 HEAD)
-# 核心 release 與 pacman 分支同源（localversion.20-pkgname 加上 -zen1th.g<sha>）
-echo "${LOCALVERSION}.g${SHORT}" > localversion.20-pkgname
+# 核心 release 固定是 <kernelrelease>-zen1th，不再附提交哈希（使用者 2026-12-23 要求）
+echo "${LOCALVERSION}" > localversion.20-pkgname
+
+# 核心 7.4 把 GPIOLIB_LEGACY 的提示藏在 COMPILE_TEST 下（drivers/gpio/Kconfig：
+# bool "Legacy GPIO interfaces" if COMPILE_TEST）。localmodconfig 精簡後已沒有驅動
+# select 它（舊 .config 是靠 VIDEO_EM28XX／DVB_CXD2820R select 進來的），
+# olddefconfig 就會把它砍回 n，NVIDIA 核心模組（nv-gpio.c）便編不過。
+# 讓這個選項可設定，keep.fragment 的 CONFIG_GPIOLIB_LEGACY=y 才會生效。
+log "drivers/gpio/Kconfig：讓 GPIOLIB_LEGACY 可設定（原提示藏在 COMPILE_TEST 下）"
+python3 - "$KSRC/drivers/gpio/Kconfig" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+old = '\tbool "Legacy GPIO interfaces" if COMPILE_TEST\n'
+new = '\tbool "Legacy GPIO interfaces"\n'
+if old in s:
+    p.write_text(s.replace(old, new, 1))
+elif new not in s:
+    raise SystemExit("找不到 Legacy GPIO interfaces 提示行")
+PY
+grep -q '^	bool "Legacy GPIO interfaces"$' drivers/gpio/Kconfig \
+  || fail "drivers/gpio/Kconfig 的 GPIOLIB_LEGACY 提示修改失敗"
 
 log "config：baseconfig + localmodconfig + keep.fragment + znver3 + LTO=$LTO"
 cp "$META/config/zen1th-x86_64.baseconfig" .config
-make LLVM=1 LSMOD="$META/ci/lsmod.list" localmodconfig
+make LLVM="$LLVM" LSMOD="$META/ci/lsmod.list" localmodconfig
 while IFS= read -r line; do
   case "$line" in
     CONFIG_*=y)  opt=${line#CONFIG_}; opt=${opt%%=y}; scripts/config -e "$opt";;
@@ -40,20 +61,25 @@ while IFS= read -r line; do
 done < "$META/config/keep.fragment"
 scripts/config -d X86_NATIVE_CPU -d MZEN4 -e MZEN3
 scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
+# PCSPKR_PLATFORM 的 Kconfig 提示藏在 EXPERT 下（init/Kconfig），不開 EXPERT 時
+# olddefconfig 會用 default y 把我們 -d 掉的 PCSPKR_PLATFORM 又開回來（run 51245770179 實錘）。
+scripts/config -e EXPERT
 case "$LTO" in
   full)      scripts/config -e LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
-  thin)      scripts/config -e LTO_CLANG_THIN     -d LTO_CLANG_FULL -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
-  thin-dist) scripts/config -e LTO_CLANG_THIN_DIST -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_NONE;;
-  none)      scripts/config -e LTO_NONE          -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST;;
-  *) fail "ZEN1TH_LTO 只能是 full|thin|thin-dist|none（收到：$LTO）";;
+  *) fail "ZEN1TH_LTO 只允許 full（使用者要求全部 FullLTO；收到：$LTO）";;
 esac
 scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
-make LLVM=1 olddefconfig
+make LLVM="$LLVM" olddefconfig
 
 KREL=$(make -s kernelrelease)
 KV=$(make -s kernelversion)
 echo "kernelrelease=$KREL"
 echo "kernelversion=$KV"
+CLANG_VER=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' .config)
+log "編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .config)（CONFIG_CLANG_VERSION=${CLANG_VER:-0}）"
+if [ "${CLANG_VER:-0}" -lt 240000 ]; then
+  fail "核心必須用 clang 24 以上編譯（目前 CONFIG_CLANG_VERSION=${CLANG_VER:-0}；LLVM=$LLVM）"
+fi
 
 log "Spleen 英數字形自檢（英數＝Spleen、CJK＝cjktty Unifont）"
 python3 "$META/ci/fonts/merge-spleen.py" --check \
@@ -74,7 +100,7 @@ done
 sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
 ./autogen.sh
 log "核心樹 modules_prepare（OpenZFS configure 需要已準備好的標頭與 scripts）"
-(cd "$KSRC" && make -j"$JOBS" LLVM=1 modules_prepare)
+(cd "$KSRC" && make -j"$JOBS" LLVM="$LLVM" modules_prepare)
 log "OpenZFS configure（--with-config=kernel --enable-linux-builtin）"
 KERNEL_LLVM=1 ./configure \
   --with-config=kernel \
@@ -85,7 +111,7 @@ KERNEL_LLVM=1 ./configure \
 
 cd "$KSRC"
 scripts/config -e ZFS -d ZFS_DEBUG -d ZFS_INJECT_POINTS
-make LLVM=1 olddefconfig
+make LLVM="$LLVM" olddefconfig
 
 log "config 自檢（開機硬項、LTO 模式、PCSPKR 停用、ZFS 內建）"
 check_cfg() {
@@ -100,29 +126,39 @@ for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS
          CONFIG_USB_NET_DRIVERS=m CONFIG_USB_USBNET=m CONFIG_USB_NET_CDCETHER=m \
          CONFIG_USB_NET_CDC_NCM=m CONFIG_USB_NET_CDC_MBIM=m CONFIG_USB_NET_RNDIS_HOST=m \
          'CONFIG_DEFAULT_TCP_CONG="bbr"' CONFIG_FONT_CJK_16x16=y CONFIG_FONT_CJK_32x32=y \
-         CONFIG_ZFS=y; do
+         CONFIG_ZFS=y \
+         CONFIG_NLS_ISO8859_1=m CONFIG_NLS_UTF8=m \
+         CONFIG_VLAN_8021Q=m CONFIG_GARP=m CONFIG_MRP=m CONFIG_STP=m CONFIG_LLC=m \
+         CONFIG_MXM_WMI=m CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m \
+         CONFIG_GPIOLIB_LEGACY=y; do
   check_cfg "$o"
 done
 case "$LTO" in
-  full)      check_cfg CONFIG_LTO_CLANG_FULL=y;;
-  thin)      check_cfg CONFIG_LTO_CLANG_THIN=y;;
-  thin-dist) check_cfg CONFIG_LTO_CLANG_THIN_DIST=y;;
-  none)      check_cfg CONFIG_LTO_NONE=y;;
+  full) check_cfg CONFIG_LTO_CLANG_FULL=y;;
 esac
-for o in '# CONFIG_PCSPKR_PLATFORM is not set' \
-         '# CONFIG_INPUT_PCSPKR is not set' \
-         '# CONFIG_SND_PCSP is not set'; do
-  check_cfg "$o"
+# 停用的選項在 .config 可能整行不出現（依賴被關時 Kconfig 可能省略），
+# 所以檢查「沒有 CONFIG_X=y/m」而不是硬找 not set 行。
+for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
+  if grep -qE "^CONFIG_${o}=" .config; then
+    fail "config 自檢失敗：CONFIG_${o} 應停用"
+  fi
+done
+echo "PCSPKR 相關 .config："; grep -E 'PCSPKR|SND_PCSP' .config || true
+for o in DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
+  grep -E "^(# )?CONFIG_${o}( |=" .config || echo "CONFIG_${o}：未設定"
 done
 grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 znver3 映射"
 
-log "編譯核心（LLVM=1 clang + lld + LTO=$LTO + KCFLAGS=-O3）"
-make -j"$JOBS" LLVM=1 KCFLAGS=-O3
+log "編譯核心（LLVM=$LLVM clang + lld + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules 再 bzImage，避免連結時還並行編譯）"
+make -j"$JOBS" LLVM="$LLVM" KCFLAGS=-O3 vmlinux
+make -j"$JOBS" LLVM="$LLVM" KCFLAGS=-O3 modules
+make -j"$JOBS" LLVM="$LLVM" KCFLAGS=-O3 bzImage
 
 log "產物自檢（ZFS 內建符號）"
 grep -q ' zfs_init$' System.map || fail "System.map 找不到 zfs_init（ZFS 沒編進核心）"
+[ -s arch/x86/boot/bzImage ] || fail "找不到 arch/x86/boot/bzImage（bzImage 沒產生）"
 
-log "安裝 staging（image／modules）"
+log "安裝 staging（image／modules／headers）"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/img/boot" "$STAGE/mods"
 install -D -m644 arch/x86/boot/bzImage "$STAGE/img/boot/vmlinuz-$KREL"
@@ -132,6 +168,18 @@ make INSTALL_MOD_PATH="$STAGE/mods" INSTALL_MOD_STRIP=1 modules_install
 rm -f "$STAGE/mods/lib/modules/$KREL/build" "$STAGE/mods/lib/modules/$KREL/source"
 rm -rf "$STAGE/mods/lib/modules/$KREL/extra"
 
+# headers 套件：外部模組（nvidia 專有驅動等）編譯所需的最小完整樹。
+# 實測 xiaoxin 上編譯 hello.ko 的最小集合：include／scripts／arch/x86/include／
+# arch/x86/Makefile／tools/objtool／Makefile／.config／Module.symvers。
+HDR="$STAGE/hdr/usr/src/linux-headers-$KREL"
+mkdir -p "$HDR/arch/x86" "$HDR/tools" "$STAGE/hdr/lib/modules/$KREL"
+cp -a include scripts "$HDR/"
+cp -a arch/x86/include arch/x86/Makefile "$HDR/arch/x86/"
+cp -a tools/objtool "$HDR/tools/"
+cp -a Makefile .config Module.symvers "$HDR/"
+ln -sfn "/usr/src/linux-headers-$KREL" "$STAGE/hdr/lib/modules/$KREL/build"
+ln -sfn "/usr/src/linux-headers-$KREL" "$STAGE/hdr/lib/modules/$KREL/source"
+
 log "staging 自檢"
 [ -s "$STAGE/img/boot/vmlinuz-$KREL" ] || fail "缺 vmlinuz-$KREL"
 [ -s "$STAGE/img/boot/config-$KREL" ] || fail "缺 config-$KREL"
@@ -139,10 +187,14 @@ log "staging 自檢"
 if find "$STAGE/mods" \( -name 'pcspkr*' -o -name 'snd-pcsp*' \) -print -quit | grep -q .; then
   fail "modules 內仍有 pcspkr／snd-pcsp"
 fi
+[ -x "$HDR/scripts/mod/modpost" ] || fail "headers 缺 scripts/mod/modpost"
+[ -x "$HDR/tools/objtool/objtool" ] || fail "headers 缺 tools/objtool/objtool"
+[ -s "$HDR/Module.symvers" ] || fail "headers 缺 Module.symvers"
+[ -L "$STAGE/hdr/lib/modules/$KREL/build" ] || fail "headers 缺 build 符號連結"
 
-# apk 版本：kernelversion + next 日期 + 快照 sha（apk 語法不允許 '-' 與任意字串）
-APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "$SHORT" "${APK_REV:-1}")
+# apk 版本：kernelversion + next 日期 + 修訂號（不含提交哈希；apk 語法與 GitHub asset 命名限制見 apk-version.py）
+APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "${APK_REV:-1}")
 echo "apk_version=$APK_VER"
-printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nSNAPSHOT_SHA=%s\nLTO=%s\n' \
-  "$KREL" "$KV" "$APK_VER" "$SHORT" "$LTO" > "$STAGE/info.txt"
+printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nLTO=%s\n' \
+  "$KREL" "$KV" "$APK_VER" "$LTO" > "$STAGE/info.txt"
 log "建置完成：$KREL／apk $APK_VER"
