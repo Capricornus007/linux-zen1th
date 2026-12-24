@@ -9,7 +9,7 @@ diff --git a/config/kernel-proc-operations.m4 b/config/kernel-proc-operations.m4
 -		static ssize_t test_read(struct file *fp, char __user *ptr,
 -		    size_t size, loff_t *offp) { return 0; }
 -		static ssize_t test_write(struct file *fp, const char __user *ptr,
-+		const struct proc_ops test_ops __attribute__ ((unused)) = { 0 };
++		const struct proc_ops test_ops __attribute__ ((unused)) = { .proc_open = NULL };
 +	], [
 +		struct proc_dir_entry *entry __attribute__ ((unused)) =
 +		    proc_create_data("test", 0444, NULL, &test_ops, NULL);
