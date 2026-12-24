@@ -173,11 +173,25 @@ jobs:
           rm -rf /home/builder-zfs && mkdir -p /home/builder-zfs
           tar -xzf /tmp/zfs-master.tar.gz -C /home/builder-zfs --strip-components=1
           awk '/^Version:/{print "OpenZFS 版本：" $2; exit}' /home/builder-zfs/META
-      - name: 建置核心並打包 apk（clang + lld + LTO + ZFS 內建）
+      - name: 取得 clang 24 工具鏈（LLVM 24.0.0git / LLD 24.0.0）
+        if: steps.check.outputs.skip != 'true'
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/llvm24-dl /opt/llvm24-dist
+          mkdir -p /tmp/llvm24-dl
+          gh release download llvm-24-toolchain --repo "${GITHUB_REPOSITORY}" \
+            --pattern llvm24-dist.tar.zst --dir /tmp/llvm24-dl
+          echo "7fc2384a6cede7099754f8ff004c1c229f739fc7595b94cacad26286dcf5bff6  /tmp/llvm24-dl/llvm24-dist.tar.zst" | sha256sum -c -
+          tar --zstd -xf /tmp/llvm24-dl/llvm24-dist.tar.zst -C /opt
+          /opt/llvm24-dist/bin/clang --version | head -1
+          /opt/llvm24-dist/bin/ld.lld --version | head -1
+      - name: 建置核心並打包 apk（clang 24 + lld + LTO + ZFS 內建）
         if: steps.check.outputs.skip != 'true'
         env:
           ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
           APK_REV: ${{ inputs.apk_rev }}
+          LLVM: /opt/llvm24-dist/bin/
         run: |
           set -euo pipefail
           JOBS=$(nproc) ZEN1TH_LTO="$ZEN1TH_LTO" sh /home/builder-meta/ci/build-apk.sh \
@@ -209,6 +223,9 @@ jobs:
           for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
             if grep -qE "^CONFIG_${o}=" "$cfg"; then echo "包內 config 應停用：CONFIG_${o}"; exit 1; fi
           done
+          clang_ver=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' "$cfg")
+          [ "${clang_ver:-0}" -ge 240000 ] || { echo "核心不是用 clang 24 以上編譯（CONFIG_CLANG_VERSION=${clang_ver:-0}）"; exit 1; }
+          echo "建置編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' "$cfg")"
           case "${ZEN1TH_LTO:-full}" in
             full) ltoopt=CONFIG_LTO_CLANG_FULL=y;;
             *) echo "ZEN1TH_LTO 只允許 full（收到：${ZEN1TH_LTO}）"; exit 1;;

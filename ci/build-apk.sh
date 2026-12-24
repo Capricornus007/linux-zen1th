@@ -17,6 +17,8 @@ ZFSRC=${3:?zfs-src}
 STAGE=${4:?stage-root}
 JOBS=${JOBS:-$(nproc)}
 LTO=${ZEN1TH_LTO:-full}
+# LLVM=1 使用系統 clang；也可指定工具鏈前綴（例如 /opt/llvm24-dist/bin/）以固定用 clang 24。
+LLVM=${LLVM:-1}
 LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
 
 log() { echo "=== [$(date -u +%H:%M:%S)] $* ==="; }
@@ -49,7 +51,7 @@ grep -q '^	bool "Legacy GPIO interfaces"$' drivers/gpio/Kconfig \
 
 log "config：baseconfig + localmodconfig + keep.fragment + znver3 + LTO=$LTO"
 cp "$META/config/zen1th-x86_64.baseconfig" .config
-make LLVM=1 LSMOD="$META/ci/lsmod.list" localmodconfig
+make LLVM="$LLVM" LSMOD="$META/ci/lsmod.list" localmodconfig
 while IFS= read -r line; do
   case "$line" in
     CONFIG_*=y)  opt=${line#CONFIG_}; opt=${opt%%=y}; scripts/config -e "$opt";;
@@ -67,12 +69,17 @@ case "$LTO" in
   *) fail "ZEN1TH_LTO 只允許 full（使用者要求全部 FullLTO；收到：$LTO）";;
 esac
 scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
-make LLVM=1 olddefconfig
+make LLVM="$LLVM" olddefconfig
 
 KREL=$(make -s kernelrelease)
 KV=$(make -s kernelversion)
 echo "kernelrelease=$KREL"
 echo "kernelversion=$KV"
+CLANG_VER=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' .config)
+log "編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .config)（CONFIG_CLANG_VERSION=${CLANG_VER:-0}）"
+if [ "${CLANG_VER:-0}" -lt 240000 ]; then
+  fail "核心必須用 clang 24 以上編譯（目前 CONFIG_CLANG_VERSION=${CLANG_VER:-0}；LLVM=$LLVM）"
+fi
 
 log "Spleen 英數字形自檢（英數＝Spleen、CJK＝cjktty Unifont）"
 python3 "$META/ci/fonts/merge-spleen.py" --check \
@@ -93,7 +100,7 @@ done
 sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
 ./autogen.sh
 log "核心樹 modules_prepare（OpenZFS configure 需要已準備好的標頭與 scripts）"
-(cd "$KSRC" && make -j"$JOBS" LLVM=1 modules_prepare)
+(cd "$KSRC" && make -j"$JOBS" LLVM="$LLVM" modules_prepare)
 log "OpenZFS configure（--with-config=kernel --enable-linux-builtin）"
 KERNEL_LLVM=1 ./configure \
   --with-config=kernel \
@@ -104,7 +111,7 @@ KERNEL_LLVM=1 ./configure \
 
 cd "$KSRC"
 scripts/config -e ZFS -d ZFS_DEBUG -d ZFS_INJECT_POINTS
-make LLVM=1 olddefconfig
+make LLVM="$LLVM" olddefconfig
 
 log "config 自檢（開機硬項、LTO 模式、PCSPKR 停用、ZFS 內建）"
 check_cfg() {
@@ -142,10 +149,10 @@ for o in DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
 done
 grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 znver3 映射"
 
-log "編譯核心（LLVM=1 clang + lld + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules 再 bzImage，避免連結時還並行編譯）"
-make -j"$JOBS" LLVM=1 KCFLAGS=-O3 vmlinux
-make -j"$JOBS" LLVM=1 KCFLAGS=-O3 modules
-make -j"$JOBS" LLVM=1 KCFLAGS=-O3 bzImage
+log "編譯核心（LLVM=$LLVM clang + lld + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules 再 bzImage，避免連結時還並行編譯）"
+make -j"$JOBS" LLVM="$LLVM" KCFLAGS=-O3 vmlinux
+make -j"$JOBS" LLVM="$LLVM" KCFLAGS=-O3 modules
+make -j"$JOBS" LLVM="$LLVM" KCFLAGS=-O3 bzImage
 
 log "產物自檢（ZFS 內建符號）"
 grep -q ' zfs_init$' System.map || fail "System.map 找不到 zfs_init（ZFS 沒編進核心）"
