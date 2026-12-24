@@ -2,7 +2,7 @@
 # linux-zen1th —— 一切去尖端：
 #   基座 = linux-next（torvalds next 尖端，merge-bot 每日合入；補丁全部已合入整合分支）
 #   ⊕ BORE（CachyOS sched 補丁）⊕ zen-kernel ⊕ xanmod ⊕ cjktty
-#   編譯工具鏈 = clang + lld + LTO（LLVM=1；全部 FullLTO，ZEN1TH_LTO 只接受 full）
+#   編譯工具鏈 = clang 24 + lld 24 + LTO（clang 24 工具鏈取自本倉 llvm-24-toolchain release；全部 FullLTO，ZEN1TH_LTO 只接受 full）
 #   主控台字型：CJK = cjktty 的 Unifont（16x16／32x32），英數 = Spleen
 #                 （merge-bot 用 ci/fonts/merge-spleen.py 併入，prepare 再自檢）
 #   外加 ZFS 核心模組（OpenZFS master + Linux 7.4 適配補丁，獨立 split 套件）
@@ -21,6 +21,9 @@ _zfsdir=zfs-master
 # package_* 裡的 provides 行，讀不到函式內才從 META 算出的 zver）。
 # 實際套件 provides 由 package_linux-zen1th-zfs() 從 OpenZFS META 動態填入。
 _zfsver=2.4.99
+# clang 24 工具鏈（LLVM 24.0.0git / LLD 24.0.0；含 libLLVM、libclang-cpp、libLTO 與 GCC 17 的 libstdc++）
+_llvmver=24
+_llvm="$srcdir/llvm24-dist/bin/"
 pkgver=0.r0.g0000000
 pkgrel=1
 pkgdesc="The Linux -next kernel with BORE, Zen, XanMod and cjktty optimizations; znver3, hw-trimmed"
@@ -34,8 +37,11 @@ source=(
   "git+https://github.com/$_RepoOwner/linux-zen1th.git#branch=$_integration_branch"
   # OpenZFS 上游 master（跟最新；ci/zfs 四個補丁套用於目前 master，漂移就讓 build 紅）
   "zfs-master.tar.gz::https://github.com/openzfs/zfs/archive/refs/heads/master.tar.gz"
+  "llvm24-dist.tar.zst::https://github.com/$_RepoOwner/linux-zen1th/releases/download/llvm-24-toolchain/llvm24-dist.tar.zst"
 )
-sha256sums=('SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' '7fc2384a6cede7099754f8ff004c1c229f739fc7595b94cacad26286dcf5bff6')
+# 工具鏈壓縮檔由 prepare() 自己解到 $srcdir/llvm24-dist，不讓 makepkg 自動解壓
+noextract=(llvm24-dist.tar.zst)
 _srcname=linux-zen1th
 
 pkgver() {
@@ -67,6 +73,11 @@ pkgver() {
 }
 
 prepare() {
+  echo "=== 解開 clang 24 工具鏈 ==="
+  rm -rf "$srcdir/llvm24-dist"
+  tar --zstd -xf "$srcdir/llvm24-dist.tar.zst" -C "$srcdir"
+  "$_llvm/clang" --version | head -1
+  "$_llvm/ld.lld" --version | head -1
   cd "$_srcname"
   echo "=== zen1th prepare @ $(git rev-parse --short HEAD) ==="
   # 核心 release 與套件 pkgver 同源（只有 '-' vs '.' 的差異）
@@ -91,7 +102,7 @@ PY
 
   echo "--- config：用戶機底 + localmodconfig 精簡 + KEEP 補回 + znver3 ---"
   cp config/zen1th-x86_64.baseconfig .config
-  make LLVM=1 LSMOD=ci/lsmod.list localmodconfig
+  make LLVM="$_llvm" LSMOD=ci/lsmod.list localmodconfig
   local opt line
   while IFS= read -r line; do
     case "$line" in
@@ -126,7 +137,11 @@ PY
     *) echo "ZEN1TH_LTO 只接受 full（使用者要求全部 FullLTO；收到：$lto）"; exit 1;;
   esac
   scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
-  make LLVM=1 olddefconfig
+  make LLVM="$_llvm" olddefconfig
+  local clang_ver
+  clang_ver=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' .config)
+  echo "編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .config)（CONFIG_CLANG_VERSION=${clang_ver:-0}）"
+  [ "${clang_ver:-0}" -ge 240000 ] || { echo "核心必須用 clang 24 以上編譯（目前 CONFIG_CLANG_VERSION=${clang_ver:-0}）"; exit 1; }
 
   echo "--- Spleen 英數字形自檢（英數＝Spleen、CJK＝cjktty Unifont）---"
   python3 ci/fonts/merge-spleen.py --check \
@@ -165,7 +180,7 @@ PY
 build() {
   cd "$_srcname"
   # KCFLAGS 由 top Makefile 加在 KBUILD_CFLAGS 尾端，蓋掉 CONFIG 的 -O2。
-  make -j"${JOBS:-4}" LLVM=1 KCFLAGS=-O3
+  make -j"${JOBS:-4}" LLVM="$_llvm" KCFLAGS=-O3
 
   echo "--- ZFS 核心模組（OpenZFS master + Linux 7.4 適配補丁）---"
   cd "$srcdir/$_zfsdir"
@@ -189,7 +204,7 @@ build() {
   KERNEL_LLVM=1 ./configure --with-config=kernel \
     --with-linux="$srcdir/$_srcname" --with-linux-obj="$srcdir/$_srcname" \
     --prefix=/usr --sysconfdir=/etc --localstatedir=/var
-  make -j"${JOBS:-4}" LLVM=1
+  make -j"${JOBS:-4}" LLVM="$_llvm"
 }
 
 package_linux-zen1th() {
