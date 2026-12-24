@@ -33,9 +33,14 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 #         （run 51566747484 實錘）。
 #   gcc ：不能傳 KERNEL_LLVM=0（Kbuild 視 LLVM=0 為 Invalid value，Makefile:455），
 #         改傳 KERNEL_CC=gcc，讓 conftest 用 gcc。
+#         另外必須清掉環境中的 LLVM：LLVM 非空時 Kbuild（Makefile:529-538）會把
+#         LD 設成 ld.lld、AR 設成 llvm-ar 等；Kconfig 對 LLD 的
+#         CONFIG_LD_VERSION 是 0（LLD 版本在 CONFIG_LLD_VERSION），而 LTO_GCC 的
+#         Kconfig 依賴 includes LD_VERSION >= 22700，olddefconfig 就會把 LTO_GCC
+#         改回 LTO_NONE（run 51629142175 實錘）。GCC LTO 要走 GNU ld + gcc-ar。
 case "$LTO" in
   full) MK_ARGS="LLVM=$LLVM"; ZFS_ENV="KERNEL_LLVM=$LLVM" ;;
-  gcc)  MK_ARGS="CC=gcc";     ZFS_ENV="KERNEL_CC=gcc" ;;
+  gcc)  unset LLVM; MK_ARGS="CC=gcc"; ZFS_ENV="KERNEL_CC=gcc" ;;
   *)    fail "ZEN1TH_LTO 只允許 full（clang FullLTO）或 gcc（GCC LTO）；收到：$LTO" ;;
 esac
 mk() { make $MK_ARGS "$@"; }
@@ -108,6 +113,7 @@ echo "kernelversion=$KV"
 log "編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .config)"
 if [ "$LTO" = gcc ]; then
   grep -qx 'CONFIG_CC_IS_GCC=y' .config || fail "核心必須用 gcc 編譯（CONFIG_CC_IS_GCC 不是 y）"
+  grep -qx 'CONFIG_LD_IS_BFD=y' .config || fail "GCC LTO 必須使用 GNU ld（CONFIG_LD_IS_BFD 不是 y）"
   grep -qx 'CONFIG_LTO_GCC=y' .config || fail "核心必須啟用 CONFIG_LTO_GCC=y"
 else
   CLANG_VER=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' .config)

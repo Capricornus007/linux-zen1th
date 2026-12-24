@@ -191,15 +191,21 @@ jobs:
         env:
           ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
           APK_REV: ${{ inputs.apk_rev }}
-          LLVM: /opt/llvm24-dist/bin/
         run: |
           set -euo pipefail
           # clang 24 工具鏈也放進 PATH：OpenZFS configure 內部的 host 編譯器
           # 探測（CC=clang）會與核心使用同一個 clang 24，而不是 Arch 系統 clang 23
           # （run 51566747484：conftest 用系統 clang 23 報
           # 「unsupported option '-mrecord-mcount'」）。
+          # LLVM 只可以在 full 模式設定：若 gcc 模式繼承 LLVM 前綴，Kbuild 會把 LD
+          # 設成 ld.lld，Kconfig 的 CONFIG_LD_VERSION 對 LLD 是 0（LLD 版本在
+          # CONFIG_LLD_VERSION），LTO_GCC 的 depends on LD_VERSION >= 22700 就不成立，
+          # olddefconfig 會把它改回 LTO_NONE（run 51629142175 實錘）。
           if [ "$ZEN1TH_LTO" = full ]; then
             export PATH="/opt/llvm24-dist/bin:$PATH"
+            export LLVM=/opt/llvm24-dist/bin/
+          else
+            unset LLVM
           fi
           JOBS=$(nproc) ZEN1TH_LTO="$ZEN1TH_LTO" sh /home/builder-meta/ci/build-apk.sh \
             /home/builder-meta /home/builder-src /home/builder-zfs /home/builder-apk-stage
