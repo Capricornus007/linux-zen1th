@@ -180,7 +180,7 @@ jobs:
           set -euo pipefail
           rm -rf /tmp/llvm24-dl /opt/llvm24-dist
           mkdir -p /tmp/llvm24-dl
-          gh release download llvm-24-toolchain --repo "${GITHUB_REPOSITORY}" \
+          gh release download llvm24 --repo Capricornus007/llvm-24-toolchain \
             --pattern llvm24-dist.tar.zst --dir /tmp/llvm24-dl
           echo "e76b79f0439a931c540a56a8efaffb95eea186825f98aea7856827419fb33c49  /tmp/llvm24-dl/llvm24-dist.tar.zst" | sha256sum -c -
           tar --zstd -xf /tmp/llvm24-dl/llvm24-dist.tar.zst -C /opt
