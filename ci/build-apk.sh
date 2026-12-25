@@ -116,6 +116,152 @@ PY
 grep -qE 'select SND_SOC_SOF_ACP_PROBES$' "$KSRC/sound/soc/sof/amd/Kconfig" \
   && fail "sound/soc/sof/amd/Kconfig 仍 select SND_SOC_SOF_ACP_PROBES"
 
+# 2026-12-25 精簡：以下 Kconfig 會 select ACPI_NHLT／SND_INTEL_NHLT／SND_INTEL_SOUNDWIRE_ACPI，
+# 本機（AMD）不需要 Intel NHLT／SoundWire ACPI；移除所有 select，搭配 config/keep.fragment 停用。
+# intel-nhlt.h／acpi/nhlt.h 對這三個選項都有 inline fallback，關掉仍可編譯。
+log "sound Kconfig：移除對 ACPI_NHLT／SND_INTEL_NHLT／SND_INTEL_SOUNDWIRE_ACPI 的 select"
+python3 - \
+  "$KSRC/sound/hda/core/Kconfig" \
+  "$KSRC/sound/soc/sof/Kconfig" \
+  "$KSRC/sound/soc/sof/intel/Kconfig" \
+  "$KSRC/sound/soc/intel/Kconfig" <<'PATCHPY'
+import pathlib, re, sys
+pat = re.compile(
+    r"^[ \t]*select (?:ACPI_NHLT|SND_INTEL_NHLT|SND_INTEL_SOUNDWIRE_ACPI)(?: if .*)?\n",
+    re.M)
+for arg in sys.argv[1:]:
+    p = pathlib.Path(arg)
+    if not p.exists():
+        continue
+    s = p.read_text()
+    s2, n = pat.subn("", s)
+    if n:
+        p.write_text(s2)
+PATCHPY
+for f in sound/hda/core/Kconfig sound/soc/sof/Kconfig sound/soc/sof/intel/Kconfig sound/soc/intel/Kconfig; do
+  [ -e "$KSRC/$f" ] || continue
+  grep -qE '^[[:space:]]*select (ACPI_NHLT|SND_INTEL_NHLT|SND_INTEL_SOUNDWIRE_ACPI)( if .*)?$' "$KSRC/$f" \
+    && fail "$f 仍 select ACPI_NHLT／SND_INTEL_NHLT／SND_INTEL_SOUNDWIRE_ACPI"
+done
+
+# 2026-12-25 精簡：USB_RTL8153_ECM 是隱藏 tristate default y（depends on USB_NET_CDCETHER），
+# olddefconfig 會自動打開；改成 default n。USB_USBNET 原本 select MII，移除 select，
+# 搭配 drivers/net/usb/usbnet.c 的 CONFIG_MII fallback（見下方）。
+log "drivers/net/usb/Kconfig：USB_RTL8153_ECM default n、USB_USBNET 不再 select MII"
+python3 - "$KSRC/drivers/net/usb/Kconfig" <<'PATCHPY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+m = re.search(r"config USB_RTL8153_ECM\n(?:.*\n)*?\tdefault y\n", s)
+if m:
+    s = s[:m.start()] + m.group(0)[:-len("\tdefault y\n")] + "\tdefault n\n" + s[m.end():]
+s, n = re.subn(
+    r'(config USB_USBNET\n\ttristate "Multi-purpose USB Networking Framework"\n)\tselect MII\n',
+    r'\1', s, count=1)
+if n != 1:
+    raise SystemExit("找不到 USB_USBNET 的 select MII")
+p.write_text(s)
+PATCHPY
+python3 - "$KSRC/drivers/net/usb/Kconfig" <<'PATCHPY'
+import pathlib, sys
+s = pathlib.Path(sys.argv[1]).read_text()
+blk = s.split("config USB_RTL8153_ECM", 1)[1].split("\nconfig ", 1)[0]
+assert "\tdefault n\n" in blk and "\tdefault y\n" not in blk, "USB_RTL8153_ECM default 修改失敗"
+blk2 = s.split("config USB_USBNET", 1)[1].split("\nconfig ", 1)[0]
+assert "\tselect MII\n" not in blk2, "USB_USBNET 仍 select MII"
+PATCHPY
+
+log "drivers/net/usb/usbnet.c：CONFIG_MII 關閉時以 IS_ENABLED(CONFIG_MII) 提供 fallback"
+python3 - "$KSRC/drivers/net/usb/usbnet.c" <<'PATCHPY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+repls = [
+("""\tif (!dev->mii.mdio_read)
+\t\treturn -EOPNOTSUPP;
+
+\tmii_ethtool_get_link_ksettings(&dev->mii, cmd);
+
+\treturn 0;""",
+ """#if IS_ENABLED(CONFIG_MII)
+\tif (!dev->mii.mdio_read)
+\t\treturn -EOPNOTSUPP;
+
+\tmii_ethtool_get_link_ksettings(&dev->mii, cmd);
+
+\treturn 0;
+#else
+\t(void)dev;
+\treturn -EOPNOTSUPP;
+#endif"""),
+("""\tif (!dev->mii.mdio_write)
+\t\treturn -EOPNOTSUPP;
+
+\tretval = mii_ethtool_set_link_ksettings(&dev->mii, cmd);
+
+\t/* link speed/duplex might have changed */
+\tif (dev->driver_info->link_reset)
+\t\tdev->driver_info->link_reset(dev);
+
+\t/* hard_mtu or rx_urb_size may change in link_reset() */
+\tusbnet_update_max_qlen(dev);
+
+\treturn retval;""",
+ """#if IS_ENABLED(CONFIG_MII)
+\tif (!dev->mii.mdio_write)
+\t\treturn -EOPNOTSUPP;
+
+\tretval = mii_ethtool_set_link_ksettings(&dev->mii, cmd);
+
+\t/* link speed/duplex might have changed */
+\tif (dev->driver_info->link_reset)
+\t\tdev->driver_info->link_reset(dev);
+
+\t/* hard_mtu or rx_urb_size may change in link_reset() */
+\tusbnet_update_max_qlen(dev);
+
+\treturn retval;
+#else
+\t(void)dev;
+\t(void)retval;
+\treturn -EOPNOTSUPP;
+#endif"""),
+("""\t/* if the device has mii operations, use those */
+\tif (dev->mii.mdio_read)
+\t\treturn mii_link_ok(&dev->mii);""",
+ """\t/* if the device has mii operations, use those */
+#if IS_ENABLED(CONFIG_MII)
+\tif (dev->mii.mdio_read)
+\t\treturn mii_link_ok(&dev->mii);
+#endif"""),
+("""\tif (!dev->mii.mdio_write)
+\t\treturn -EOPNOTSUPP;
+
+\treturn mii_nway_restart(&dev->mii);""",
+ """#if IS_ENABLED(CONFIG_MII)
+\tif (!dev->mii.mdio_write)
+\t\treturn -EOPNOTSUPP;
+
+\treturn mii_nway_restart(&dev->mii);
+#else
+\t(void)dev;
+\treturn -EOPNOTSUPP;
+#endif"""),
+("""\treturn generic_mii_ioctl(&dev->mii, if_mii(rq), cmd, NULL);""",
+ """#if IS_ENABLED(CONFIG_MII)
+\treturn generic_mii_ioctl(&dev->mii, if_mii(rq), cmd, NULL);
+#else
+\t(void)dev;
+\treturn -EOPNOTSUPP;
+#endif"""),
+]
+for old, new in repls:
+    if old not in s:
+        raise SystemExit("找不到 usbnet.c 目標片段")
+    s = s.replace(old, new, 1)
+p.write_text(s)
+PATCHPY
+
 log "config：baseconfig + localmodconfig + keep.fragment + znver3 + LTO=$LTO"
 cp "$META/config/zen1th-x86_64.baseconfig" .config
 mk LSMOD="$META/ci/lsmod.list" localmodconfig
@@ -254,7 +400,8 @@ for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP DRM_NOUVEAU SECURITY_SELINUX SECU
          SND_SOC_SOF_AMD_SOUNDWIRE_LINK_BASELINE SND_SOC_SOF_AMD_SOUNDWIRE \
          SOUNDWIRE SOUNDWIRE_AMD I2C_MUX ACPI_TAD MXM_WMI AMD_ATL VIRTIO_FS \
          USB_NET_AX8817X USB_NET_AX88179 USB_NET_NET1080 USB_NET_ZAURUS \
-         ACPI_MDIO FWNODE_MDIO PHYLIB PHYLINK AX88796B_PHY; do
+         ACPI_MDIO FWNODE_MDIO PHYLIB PHYLINK AX88796B_PHY \
+         ACPI_NHLT SND_INTEL_NHLT SND_INTEL_SOUNDWIRE_ACPI USB_RTL8153_ECM MII; do
   if grep -qE "^CONFIG_${o}=" .config; then
     fail "config 自檢失敗：CONFIG_${o} 應停用"
   fi

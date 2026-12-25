@@ -263,7 +263,8 @@ jobs:
                    SND_SOC_SOF_AMD_SOUNDWIRE_LINK_BASELINE SND_SOC_SOF_AMD_SOUNDWIRE \
                    SOUNDWIRE SOUNDWIRE_AMD I2C_MUX ACPI_TAD MXM_WMI AMD_ATL VIRTIO_FS \
                    USB_NET_AX8817X USB_NET_AX88179 USB_NET_NET1080 USB_NET_ZAURUS \
-                   ACPI_MDIO FWNODE_MDIO PHYLIB PHYLINK AX88796B_PHY; do
+                   ACPI_MDIO FWNODE_MDIO PHYLIB PHYLINK AX88796B_PHY \
+                   ACPI_NHLT SND_INTEL_NHLT SND_INTEL_SOUNDWIRE_ACPI USB_RTL8153_ECM MII; do
             if grep -qE "^CONFIG_${o}=" "$cfg"; then echo "包內 config 應停用：CONFIG_${o}"; exit 1; fi
           done
           echo "建置編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' "$cfg")"

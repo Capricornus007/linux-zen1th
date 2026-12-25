@@ -189,5 +189,12 @@ CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m
 # CONFIG_FWNODE_MDIO is not set
 # CONFIG_PHYLIB is not set
 # CONFIG_PHYLINK is not set
-# CONFIG_MII is not set
 # CONFIG_AX88796B_PHY is not set
+# 2026-12-25 追加：SND_INTEL_DSP_CONFIG 強制 select 的三個（加上 ACPI_NHLT）全部移除，
+# USB_RTL8153_ECM 的隱藏 default y 改成 default n，USB_USBNET 的 select MII 也移除
+# （對應的 Kconfig／usbnet.c 補丁在 ci/build-apk.sh）。
+# CONFIG_ACPI_NHLT is not set
+# CONFIG_SND_INTEL_NHLT is not set
+# CONFIG_SND_INTEL_SOUNDWIRE_ACPI is not set
+# CONFIG_USB_RTL8153_ECM is not set
+# CONFIG_MII is not set
