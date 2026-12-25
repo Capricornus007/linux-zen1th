@@ -24,10 +24,44 @@ LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
 log() { echo "=== [$(date -u +%H:%M:%S)] $* ==="; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
+# LTO 模式：full＝clang 24 + lld + FullLTO（預設）；gcc＝GCC + GNU ld + LTO（CONFIG_LTO_GCC）。
+# ZFS_ENV 傳給 OpenZFS configure 的編譯器設定：
+#   full：KERNEL_LLVM 必須是與核心相同的 clang 24 前綴（例如 /opt/llvm24-dist/bin/）。
+#         核心 .config 由 clang 24 產生，CONFIG_FTRACE_MCOUNT_USE_CC=y 會讓 Kbuild
+#         加 -mrecord-mcount；若這裡傳 1（系統 clang 23）OpenZFS conftest 會報
+#         「unsupported option '-mrecord-mcount' for target」而 configure 失敗
+#         （run 51566747484 實錘）。
+#   gcc ：不能傳 KERNEL_LLVM=0（Kbuild 視 LLVM=0 為 Invalid value，Makefile:455），
+#         改傳 KERNEL_CC=gcc，讓 conftest 用 gcc。
+#         另外必須清掉環境中的 LLVM：LLVM 非空時 Kbuild（Makefile:529-538）會把
+#         LD 設成 ld.lld、AR 設成 llvm-ar 等；Kconfig 對 LLD 的
+#         CONFIG_LD_VERSION 是 0（LLD 版本在 CONFIG_LLD_VERSION），而 LTO_GCC 的
+#         Kconfig 依賴 includes LD_VERSION >= 22700，olddefconfig 就會把 LTO_GCC
+#         改回 LTO_NONE（run 51629142175 實錘）。GCC LTO 要走 GNU ld + gcc-ar。
+case "$LTO" in
+  full) MK_ARGS="LLVM=$LLVM"; ZFS_ENV="KERNEL_LLVM=$LLVM" ;;
+  gcc)  unset LLVM; MK_ARGS="CC=gcc"; ZFS_ENV="KERNEL_CC=gcc" ;;
+  *)    fail "ZEN1TH_LTO 只允許 full（clang FullLTO）或 gcc（GCC LTO）；收到：$LTO" ;;
+esac
+mk() { make $MK_ARGS "$@"; }
+
 cd "$KSRC"
 log "zen1th 快照 $(git rev-parse HEAD)"
 # 核心 release 固定是 <kernelrelease>-zen1th，不再附提交哈希（使用者 2026-12-23 要求）
 echo "${LOCALVERSION}" > localversion.20-pkgname
+
+# GCC LTO 需要內核本身沒有的 CONFIG_LTO_GCC（上游 7.4 只有 Clang LTO）。
+# 補丁本倉 patch 放在 ci/gcc-lto-7.4.patch（apk 分支；merge-bot 會同步進 zen1th 快照）。
+if [ "$LTO" = gcc ]; then
+  log "套用 GCC LTO 補丁（ci/gcc-lto-7.4.patch）"
+  GLP="$META/ci/gcc-lto-7.4.patch"
+  [ -s "$GLP" ] || fail "找不到 GCC LTO 補丁：$GLP"
+  if patch -Np1 -R --dry-run -s < "$GLP" >/dev/null 2>&1; then
+    echo "GCC LTO 補丁已套用：$(basename "$GLP")"
+  else
+    patch -Np1 < "$GLP" || fail "GCC LTO 補丁套用失敗：$GLP"
+  fi
+fi
 
 # 核心 7.4 把 GPIOLIB_LEGACY 的提示藏在 COMPILE_TEST 下（drivers/gpio/Kconfig：
 # bool "Legacy GPIO interfaces" if COMPILE_TEST）。localmodconfig 精簡後已沒有驅動
@@ -51,7 +85,7 @@ grep -q '^	bool "Legacy GPIO interfaces"$' drivers/gpio/Kconfig \
 
 log "config：baseconfig + localmodconfig + keep.fragment + znver3 + LTO=$LTO"
 cp "$META/config/zen1th-x86_64.baseconfig" .config
-make LLVM="$LLVM" LSMOD="$META/ci/lsmod.list" localmodconfig
+mk LSMOD="$META/ci/lsmod.list" localmodconfig
 while IFS= read -r line; do
   case "$line" in
     CONFIG_*=y)  opt=${line#CONFIG_}; opt=${opt%%=y}; scripts/config -e "$opt";;
@@ -65,20 +99,28 @@ scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
 # olddefconfig 會用 default y 把我們 -d 掉的 PCSPKR_PLATFORM 又開回來（run 51245770179 實錘）。
 scripts/config -e EXPERT
 case "$LTO" in
-  full)      scripts/config -e LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE;;
-  *) fail "ZEN1TH_LTO 只允許 full（使用者要求全部 FullLTO；收到：$LTO）";;
+  full) scripts/config -e LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE -d LTO_GCC ;;
+  gcc)  scripts/config -d LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE -e LTO_GCC ;;
+  *) fail "ZEN1TH_LTO 只允許 full 或 gcc（收到：$LTO）";;
 esac
 scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
-make LLVM="$LLVM" olddefconfig
+mk olddefconfig
 
-KREL=$(make -s kernelrelease)
-KV=$(make -s kernelversion)
+KREL=$(mk -s kernelrelease)
+KV=$(mk -s kernelversion)
 echo "kernelrelease=$KREL"
 echo "kernelversion=$KV"
-CLANG_VER=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' .config)
-log "編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .config)（CONFIG_CLANG_VERSION=${CLANG_VER:-0}）"
-if [ "${CLANG_VER:-0}" -lt 240000 ]; then
-  fail "核心必須用 clang 24 以上編譯（目前 CONFIG_CLANG_VERSION=${CLANG_VER:-0}；LLVM=$LLVM）"
+log "編譯器：$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .config)"
+if [ "$LTO" = gcc ]; then
+  grep -qx 'CONFIG_CC_IS_GCC=y' .config || fail "核心必須用 gcc 編譯（CONFIG_CC_IS_GCC 不是 y）"
+  grep -qx 'CONFIG_LD_IS_BFD=y' .config || fail "GCC LTO 必須使用 GNU ld（CONFIG_LD_IS_BFD 不是 y）"
+  grep -qx 'CONFIG_LTO_GCC=y' .config || fail "核心必須啟用 CONFIG_LTO_GCC=y"
+else
+  CLANG_VER=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' .config)
+  log "CONFIG_CLANG_VERSION=${CLANG_VER:-0}"
+  if [ "${CLANG_VER:-0}" -lt 240000 ]; then
+    fail "核心必須用 clang 24 以上編譯（目前 CONFIG_CLANG_VERSION=${CLANG_VER:-0}；LLVM=$LLVM）"
+  fi
 fi
 
 log "Spleen 英數字形自檢（英數＝Spleen、CJK＝cjktty Unifont）"
@@ -100,18 +142,27 @@ done
 sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
 ./autogen.sh
 log "核心樹 modules_prepare（OpenZFS configure 需要已準備好的標頭與 scripts）"
-(cd "$KSRC" && make -j"$JOBS" LLVM="$LLVM" modules_prepare)
-log "OpenZFS configure（--with-config=kernel --enable-linux-builtin）"
-KERNEL_LLVM=1 ./configure \
+(cd "$KSRC" && mk -j"$JOBS" modules_prepare)
+log "OpenZFS configure（--with-config=kernel --enable-linux-builtin；$ZFS_ENV）"
+if ! env $ZFS_ENV ./configure \
   --with-config=kernel \
   --with-linux="$KSRC" --with-linux-obj="$KSRC" \
   --enable-linux-builtin \
-  --prefix=/usr --sysconfdir=/etc --localstatedir=/var
+  --prefix=/usr --sysconfdir=/etc --localstatedir=/var; then
+  echo "ERROR: OpenZFS configure 失敗（$ZFS_ENV）" >&2
+  for f in build/conftest/build.log build/build.log config.log; do
+    if [ -s "$f" ]; then
+      echo "--- $f（最後 80 行）---" >&2
+      tail -n 80 "$f" >&2
+    fi
+  done
+  exit 1
+fi
 ./copy-builtin "$KSRC"
 
 cd "$KSRC"
 scripts/config -e ZFS -d ZFS_DEBUG -d ZFS_INJECT_POINTS
-make LLVM="$LLVM" olddefconfig
+mk olddefconfig
 
 log "config 自檢（開機硬項、LTO 模式、PCSPKR 停用、ZFS 內建）"
 check_cfg() {
@@ -120,7 +171,7 @@ check_cfg() {
 for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS=y \
          CONFIG_BPF_SYSCALL=y CONFIG_DEBUG_INFO_BTF=y CONFIG_TUN=m \
          CONFIG_MZEN3=y CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y \
-         CONFIG_CC_IS_CLANG=y CONFIG_LD_IS_LLD=y CONFIG_LTO=y \
+         CONFIG_LTO=y \
          CONFIG_SCHED_BORE=y CONFIG_DRM_AMDGPU=m \
          CONFIG_RTW89_8852AE=m CONFIG_IKCONFIG=y \
          CONFIG_USB_NET_DRIVERS=m CONFIG_USB_USBNET=m CONFIG_USB_NET_CDCETHER=m \
@@ -134,7 +185,8 @@ for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS
   check_cfg "$o"
 done
 case "$LTO" in
-  full) check_cfg CONFIG_LTO_CLANG_FULL=y;;
+  full) check_cfg CONFIG_CC_IS_CLANG=y; check_cfg CONFIG_LD_IS_LLD=y; check_cfg CONFIG_LTO_CLANG_FULL=y ;;
+  gcc)  check_cfg CONFIG_CC_IS_GCC=y;   check_cfg CONFIG_LD_IS_BFD=y;  check_cfg CONFIG_LTO_GCC=y ;;
 esac
 # 停用的選項在 .config 可能整行不出現（依賴被關時 Kconfig 可能省略），
 # 所以檢查「沒有 CONFIG_X=y/m」而不是硬找 not set 行。
@@ -149,13 +201,18 @@ for o in DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
 done
 grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 znver3 映射"
 
-log "編譯核心（LLVM=$LLVM clang + lld + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules 再 bzImage，避免連結時還並行編譯）"
-make -j"$JOBS" LLVM="$LLVM" KCFLAGS=-O3 vmlinux
-make -j"$JOBS" LLVM="$LLVM" KCFLAGS=-O3 modules
-make -j"$JOBS" LLVM="$LLVM" KCFLAGS=-O3 bzImage
+log "編譯核心（$MK_ARGS + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules 再 bzImage，避免連結時還並行編譯）"
+mk -j"$JOBS" KCFLAGS=-O3 vmlinux
+mk -j"$JOBS" KCFLAGS=-O3 modules
+mk -j"$JOBS" KCFLAGS=-O3 bzImage
 
 log "產物自檢（ZFS 內建符號）"
-grep -q ' zfs_init$' System.map || fail "System.map 找不到 zfs_init（ZFS 沒編進核心）"
+# GCC LTO 會把只被內部呼叫的全域函式 inline／改名，zfs_init 不一定以原名留在
+# System.map（run 51637517474：GCC LTO 建置成功、bzImage ready，但 grep
+# ' zfs_init$' 失敗）。改統計所有含 zfs 的符號（clang 版 4215 個），避免誤判。
+zfs_syms=$(grep -cE ' [A-Za-z0-9_.]*zfs[A-Za-z0-9_.]*$' System.map || true)
+log "System.map 內 ZFS 相關符號數：${zfs_syms:-0}（zfs_init：$(grep -c ' zfs_init' System.map || true)）"
+[ "${zfs_syms:-0}" -gt 100 ] || fail "System.map 內 ZFS 符號只有 ${zfs_syms:-0} 個（ZFS 沒編進核心）"
 [ -s arch/x86/boot/bzImage ] || fail "找不到 arch/x86/boot/bzImage（bzImage 沒產生）"
 
 log "安裝 staging（image／modules／headers）"
