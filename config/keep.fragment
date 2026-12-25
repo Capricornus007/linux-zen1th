@@ -54,7 +54,6 @@ CONFIG_TAP=m
 CONFIG_IKCONFIG=y
 CONFIG_IKCONFIG_PROC=y
 CONFIG_POWER_SUPPLY=y
-CONFIG_ACPI_TAD=m
 # --- lily（archlinuxcn linux-lily）實測修改＝config 層（2026-11-08 併入）---
 # lily 無源碼補丁：其 PKGBUILD source 為空，改動全在 config.diff（7.2.11 版 4KB）
 # 核心=BBR 默認 TCP 擁塞控制（lily 把 CUBIC 踢成模塊、BBR 內置為默認）
@@ -88,8 +87,7 @@ CONFIG_GARP=m
 CONFIG_MRP=m
 CONFIG_STP=m
 CONFIG_LLC=m
-# 筆電 WMI：MXM 獨立顯卡、Lenovo／XiaoXin 熱鍵與 LED
-CONFIG_MXM_WMI=m
+# 筆電 WMI：Lenovo／XiaoXin 熱鍵與 LED（MXM_WMI 已於 2026-12-25 停用，見下方精簡段）
 CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m
 # --- 不要 PC 喇叭（2026-12-23 使用者要求刪 pcspkr）---
 # CONFIG_PCSPKR_PLATFORM is not set
@@ -98,3 +96,98 @@ CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m
 # --- 不要 SELinux／AppArmor（2026-12-23 使用者要求徹底關掉）---
 # CONFIG_SECURITY_SELINUX is not set
 # CONFIG_SECURITY_APPARMOR is not set
+# --- 2026-12-25 精簡：本機未使用且不需要的模組全部永久停用 ---
+# 依據 2026-12-25 模組盤點（232 個模組、135 個已載入、27 個在 initramfs）。
+# 下面每個選項都同時寫在 ci/build-apk.sh 的停用自檢清單，後續版本若被 baseconfig
+# 或 Kconfig select 重新打開，CI 會直接失敗，不會再出現在核心裡。
+# 電視／收音機 tuner＋DVB（本機沒有電視卡、數位電視接收器或收音機 tuner）
+# CONFIG_MEDIA_ANALOG_TV_SUPPORT is not set
+# CONFIG_MEDIA_DIGITAL_TV_SUPPORT is not set
+# CONFIG_MEDIA_RADIO_SUPPORT is not set
+# CONFIG_MEDIA_SUBDRV_AUTOSELECT is not set
+# CONFIG_DVB_CORE is not set
+# CONFIG_MEDIA_TUNER is not set
+# CONFIG_MEDIA_TUNER_MC44S803 is not set
+# CONFIG_MEDIA_TUNER_MT20XX is not set
+# CONFIG_MEDIA_TUNER_SIMPLE is not set
+# CONFIG_MEDIA_TUNER_TDA18271 is not set
+# CONFIG_MEDIA_TUNER_TDA827X is not set
+# CONFIG_MEDIA_TUNER_TDA8290 is not set
+# CONFIG_MEDIA_TUNER_TDA9887 is not set
+# CONFIG_MEDIA_TUNER_TEA5761 is not set
+# CONFIG_MEDIA_TUNER_TEA5767 is not set
+# CONFIG_MEDIA_TUNER_XC2028 is not set
+# CONFIG_MEDIA_TUNER_XC4000 is not set
+# CONFIG_MEDIA_TUNER_XC5000 is not set
+# CONFIG_VIDEO_IR_I2C is not set
+# HDA codec：本機實際使用的只有
+#   - 0000:05:00.6 (1022:15e3) → CONFIG_SND_HDA_CODEC_ALC269（Realtek ALC269）
+#   - 0000:05:00.1 (1002:1637，AMD 內顯 HDMI/DP 音效) → CONFIG_SND_HDA_CODEC_HDMI_ATI
+#     ＋ CONFIG_SND_HDA_CODEC_HDMI_GENERIC
+#   - 0000:01:00.0 (10de:1f97，NVIDIA MX450) 只有 GPU 功能，沒有 HDA 音效裝置，
+#     所以不需要 snd-hda-codec-nvhdmi。
+# 下列 14 個 codec 在本機都不存在，全部停用：
+# CONFIG_SND_HDA_CODEC_ALC260 is not set
+# CONFIG_SND_HDA_CODEC_ALC262 is not set
+# CONFIG_SND_HDA_CODEC_ALC268 is not set
+# CONFIG_SND_HDA_CODEC_ALC662 is not set
+# CONFIG_SND_HDA_CODEC_ALC680 is not set
+# CONFIG_SND_HDA_CODEC_ALC861 is not set
+# CONFIG_SND_HDA_CODEC_ALC861VD is not set
+# CONFIG_SND_HDA_CODEC_ALC880 is not set
+# CONFIG_SND_HDA_CODEC_ALC882 is not set
+# CONFIG_SND_HDA_CODEC_HDMI_SIMPLE is not set
+# CONFIG_SND_HDA_CODEC_HDMI_INTEL is not set
+# CONFIG_SND_HDA_CODEC_HDMI_NVIDIA is not set
+# CONFIG_SND_HDA_CODEC_HDMI_NVIDIA_MCP is not set
+# CONFIG_SND_HDA_CODEC_HDMI_TEGRA is not set
+# SoC codec：本機只用 NAU8821（Renoir ACP），以下 8 個不用
+# CONFIG_SND_SOC_MAX98357A is not set
+# CONFIG_SND_SOC_MAX98388 is not set
+# CONFIG_SND_SOC_NAU8825 is not set
+# CONFIG_SND_SOC_RL6231 is not set
+# CONFIG_SND_SOC_RT1019 is not set
+# CONFIG_SND_SOC_RT5682 is not set
+# CONFIG_SND_SOC_RT5682_I2C is not set
+# CONFIG_SND_SOC_RT5682S is not set
+# 其他未使用的平台／驅動
+# CONFIG_KVM_INTEL is not set
+# CONFIG_BT_INTEL_PCIE is not set
+# CONFIG_NET_SELFTESTS is not set
+# CONFIG_STEAL_GOVERNOR is not set
+# CONFIG_TDX_HOST_SERVICES is not set
+# CONFIG_SND_SOC_SOF_DEBUG_PROBES is not set
+# CONFIG_SND_SOC_AMD_ACP3x is not set
+# CONFIG_SND_SOC_AMD_ACP5x is not set
+# CONFIG_SND_SOC_AMD_ACP6x is not set
+# CONFIG_SND_SOC_AMD_PS is not set
+# CONFIG_SND_SOC_AMD_ACP7X is not set
+# CONFIG_SND_SOC_AMD_ACP63_TOPLEVEL is not set
+# CONFIG_SND_AMD_SOUNDWIRE_ACPI is not set
+# SOF 只保留本機 Renoir 平台：其餘 AMD SOF 平台與 SoundWire baseline 停用
+# CONFIG_SND_SOC_SOF_AMD_VANGOGH is not set
+# CONFIG_SND_SOC_SOF_AMD_REMBRANDT is not set
+# CONFIG_SND_SOC_SOF_AMD_ACP63 is not set
+# CONFIG_SND_SOC_SOF_AMD_ACP70 is not set
+# CONFIG_SND_SOC_SOF_AMD_ACP7X is not set
+# CONFIG_SND_SOC_SOF_AMD_SOUNDWIRE_LINK_BASELINE is not set
+# CONFIG_SND_SOC_SOF_AMD_SOUNDWIRE is not set
+# CONFIG_SOUNDWIRE is not set
+# CONFIG_SOUNDWIRE_AMD is not set
+# CONFIG_I2C_MUX is not set
+# USB 網路：只留手機 USB 分享需要的 usbnet／cdc_ether／cdc_ncm／cdc_mbim／rndis_host／cdc-wdm／cdc_subset
+# （USB_USBNET 會 select MII，所以 CONFIG_MII=m 仍會存在，這是正常的）
+# CONFIG_USB_NET_AX8817X is not set
+# CONFIG_USB_NET_AX88179 is not set
+# CONFIG_USB_NET_NET1080 is not set
+# CONFIG_USB_NET_ZAURUS is not set
+# CONFIG_ACPI_TAD is not set
+# CONFIG_MXM_WMI is not set
+# CONFIG_AMD_ATL is not set
+# CONFIG_VIRTIO_FS is not set
+# CONFIG_ACPI_MDIO is not set
+# CONFIG_FWNODE_MDIO is not set
+# CONFIG_PHYLIB is not set
+# CONFIG_PHYLINK is not set
+# CONFIG_MII is not set
+# CONFIG_AX88796B_PHY is not set

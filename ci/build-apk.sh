@@ -83,14 +83,49 @@ PY
 grep -q '^	bool "Legacy GPIO interfaces"$' drivers/gpio/Kconfig \
   || fail "drivers/gpio/Kconfig 的 GPIOLIB_LEGACY 提示修改失敗"
 
+# 2026-12-25 精簡：AMD ACP machine common Kconfig 強制 select 了一整排本機沒有的 codec。
+# 本機（Lenovo 82L7，Renoir/Cezanne ACP）只用 NAU8821；移除其他 6 個 select，
+# 搭配 config/keep.fragment 停用那些 codec。
+log "sound/soc/amd/acp/Kconfig：移除未使用 codec 的 select（只留 SND_SOC_NAU8821）"
+python3 - "$KSRC/sound/soc/amd/acp/Kconfig" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+for sym in ["SND_SOC_RT5682_I2C", "SND_SOC_RT1019", "SND_SOC_MAX98357A",
+            "SND_SOC_RT5682S", "SND_SOC_NAU8825", "SND_SOC_MAX98388"]:
+    s = s.replace(f"\tselect {sym}\n", "", 1)
+p.write_text(s)
+PY
+for sym in SND_SOC_RT5682_I2C SND_SOC_RT1019 SND_SOC_MAX98357A SND_SOC_RT5682S SND_SOC_NAU8825 SND_SOC_MAX98388; do
+  grep -qE "select ${sym}$" "$KSRC/sound/soc/amd/acp/Kconfig" \
+    && fail "sound/soc/amd/acp/Kconfig 仍 select $sym"
+done
+grep -qE 'select SND_SOC_NAU8821$' "$KSRC/sound/soc/amd/acp/Kconfig" \
+  || fail "sound/soc/amd/acp/Kconfig 少了 select SND_SOC_NAU8821"
+
+# 2026-12-25 精簡：SOF AMD common 強制 select SND_SOC_SOF_ACP_PROBES → snd-sof-probes，
+# 本機不需要 debug probes；移除這個 select。
+log "sound/soc/sof/amd/Kconfig：移除 SND_SOC_SOF_ACP_PROBES select"
+python3 - "$KSRC/sound/soc/sof/amd/Kconfig" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s = s.replace("\tselect SND_SOC_SOF_ACP_PROBES\n", "", 1)
+p.write_text(s)
+PY
+grep -qE 'select SND_SOC_SOF_ACP_PROBES$' "$KSRC/sound/soc/sof/amd/Kconfig" \
+  && fail "sound/soc/sof/amd/Kconfig 仍 select SND_SOC_SOF_ACP_PROBES"
+
 log "config：baseconfig + localmodconfig + keep.fragment + znver3 + LTO=$LTO"
 cp "$META/config/zen1th-x86_64.baseconfig" .config
 mk LSMOD="$META/ci/lsmod.list" localmodconfig
 while IFS= read -r line; do
+  # 2026-12-25：加 -k（--keep-case），否則 scripts/config 會把 SND_SOC_AMD_ACP3x 轉成
+  # 全大寫 SND_SOC_AMD_ACP3X，靜默地沒關到選項（build13 前實測）。
   case "$line" in
-    CONFIG_*=y)  opt=${line#CONFIG_}; opt=${opt%%=y}; scripts/config -e "$opt";;
-    CONFIG_*=m)  opt=${line#CONFIG_}; opt=${opt%%=m}; scripts/config -m "$opt";;
-    '# CONFIG_'*' is not set') opt=${line#'# CONFIG_'}; opt=${opt%% is not set}; scripts/config -d "$opt";;
+    CONFIG_*=y)  opt=${line#CONFIG_}; opt=${opt%%=y}; scripts/config -k -e "$opt";;
+    CONFIG_*=m)  opt=${line#CONFIG_}; opt=${opt%%=m}; scripts/config -k -m "$opt";;
+    '# CONFIG_'*' is not set') opt=${line#'# CONFIG_'}; opt=${opt%% is not set}; scripts/config -k -d "$opt";;
   esac
 done < "$META/config/keep.fragment"
 scripts/config -d X86_NATIVE_CPU -d MZEN4 -e MZEN3
@@ -180,7 +215,12 @@ for o in CONFIG_BLK_DEV_NVME=y CONFIG_EXT4_FS=y CONFIG_VFAT_FS=y CONFIG_EXFAT_FS
          CONFIG_ZFS=y \
          CONFIG_NLS_ISO8859_1=m CONFIG_NLS_UTF8=m \
          CONFIG_VLAN_8021Q=m CONFIG_GARP=m CONFIG_MRP=m CONFIG_STP=m CONFIG_LLC=m \
-         CONFIG_MXM_WMI=m CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m \
+         CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m \
+         CONFIG_SND_HDA_INTEL=m CONFIG_SND_HDA_CODEC_ALC269=m \
+         CONFIG_SND_HDA_CODEC_HDMI=m CONFIG_SND_HDA_CODEC_HDMI_GENERIC=m \
+         CONFIG_SND_HDA_CODEC_HDMI_ATI=m \
+         CONFIG_SND_SOC_AMD_RENOIR=m CONFIG_SND_SOC_AMD_RENOIR_MACH=m \
+         CONFIG_SND_SOC_AMD_LEGACY_MACH=m CONFIG_SND_SOC_NAU8821=m \
          CONFIG_GPIOLIB_LEGACY=y; do
   check_cfg "$o"
 done
@@ -190,7 +230,31 @@ case "$LTO" in
 esac
 # 停用的選項在 .config 可能整行不出現（依賴被關時 Kconfig 可能省略），
 # 所以檢查「沒有 CONFIG_X=y/m」而不是硬找 not set 行。
-for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
+for o in PCSPKR_PLATFORM INPUT_PCSPKR SND_PCSP DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR \
+         MEDIA_ANALOG_TV_SUPPORT MEDIA_DIGITAL_TV_SUPPORT MEDIA_RADIO_SUPPORT \
+         MEDIA_SUBDRV_AUTOSELECT DVB_CORE MEDIA_TUNER \
+         MEDIA_TUNER_MC44S803 MEDIA_TUNER_MT20XX MEDIA_TUNER_SIMPLE \
+         MEDIA_TUNER_TDA18271 MEDIA_TUNER_TDA827X MEDIA_TUNER_TDA8290 \
+         MEDIA_TUNER_TDA9887 MEDIA_TUNER_TEA5761 MEDIA_TUNER_TEA5767 \
+         MEDIA_TUNER_XC2028 MEDIA_TUNER_XC4000 MEDIA_TUNER_XC5000 VIDEO_IR_I2C \
+         SND_HDA_CODEC_ALC260 SND_HDA_CODEC_ALC262 SND_HDA_CODEC_ALC268 \
+         SND_HDA_CODEC_ALC662 SND_HDA_CODEC_ALC680 SND_HDA_CODEC_ALC861 \
+         SND_HDA_CODEC_ALC861VD SND_HDA_CODEC_ALC880 SND_HDA_CODEC_ALC882 \
+         SND_HDA_CODEC_HDMI_SIMPLE SND_HDA_CODEC_HDMI_INTEL \
+         SND_HDA_CODEC_HDMI_NVIDIA SND_HDA_CODEC_HDMI_NVIDIA_MCP \
+         SND_HDA_CODEC_HDMI_TEGRA \
+         SND_SOC_MAX98357A SND_SOC_MAX98388 SND_SOC_NAU8825 SND_SOC_RL6231 \
+         SND_SOC_RT1019 SND_SOC_RT5682 SND_SOC_RT5682_I2C SND_SOC_RT5682S \
+         KVM_INTEL BT_INTEL_PCIE NET_SELFTESTS STEAL_GOVERNOR TDX_HOST_SERVICES \
+         SND_SOC_SOF_DEBUG_PROBES SND_SOC_AMD_ACP3x SND_SOC_AMD_ACP5x \
+         SND_SOC_AMD_ACP6x SND_SOC_AMD_PS SND_SOC_AMD_ACP7X \
+         SND_SOC_AMD_ACP63_TOPLEVEL SND_AMD_SOUNDWIRE_ACPI \
+         SND_SOC_SOF_AMD_VANGOGH SND_SOC_SOF_AMD_REMBRANDT \
+         SND_SOC_SOF_AMD_ACP63 SND_SOC_SOF_AMD_ACP70 SND_SOC_SOF_AMD_ACP7X \
+         SND_SOC_SOF_AMD_SOUNDWIRE_LINK_BASELINE SND_SOC_SOF_AMD_SOUNDWIRE \
+         SOUNDWIRE SOUNDWIRE_AMD I2C_MUX ACPI_TAD MXM_WMI AMD_ATL VIRTIO_FS \
+         USB_NET_AX8817X USB_NET_AX88179 USB_NET_NET1080 USB_NET_ZAURUS \
+         ACPI_MDIO FWNODE_MDIO PHYLIB PHYLINK AX88796B_PHY; do
   if grep -qE "^CONFIG_${o}=" .config; then
     fail "config 自檢失敗：CONFIG_${o} 應停用"
   fi
