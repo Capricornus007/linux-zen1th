@@ -184,7 +184,9 @@ jobs:
           gh release download llvm24 --repo Capricornus007/llvm-24-toolchain \
             --pattern llvm24-dist.tar.zst --dir /tmp/llvm24-dl
           echo "44a048a3ad12230f8a0ffc244f885d20ecb234692b9680c5dd6ae41835eba89c  /tmp/llvm24-dl/llvm24-dist.tar.zst" | sha256sum -c -
-          tar --zstd -xf /tmp/llvm24-dl/llvm24-dist.tar.zst -C /opt
+          # tar 內容是 ./bin、./lib 等（沒有 llvm24-dist/ 前綴），必須解到 /opt/llvm24-dist。
+          mkdir -p /opt/llvm24-dist
+          tar --zstd -xf /tmp/llvm24-dl/llvm24-dist.tar.zst -C /opt/llvm24-dist
           /opt/llvm24-dist/bin/clang --version | head -1
           /opt/llvm24-dist/bin/ld.lld --version | head -1
       - name: 取得 Wyrm（Capricornus007/repo release current-apk-repo 的 wyrm APK）
