@@ -464,7 +464,13 @@ grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 zn
 
 log "編譯核心（$MK_ARGS + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules 再 bzImage，避免連結時還並行編譯）"
 mk -j"$JOBS" KCFLAGS=-O3 vmlinux
-mk -j"$JOBS" KCFLAGS=-O3 modules
+# Wyrm 模式的模組連結要跑 lto1 → libplugin → clang/lld，單一 amdgpu.ko 就吃很多記憶體；
+# 以 -j$(nproc) 並行連結多個模組曾讓 runner 直接失聯、連日誌都遺失（run 51964098477）。
+# 限縮並行度換取穩定（xiaoxin 上是序列連結完整通過）。
+MOD_JOBS=$JOBS
+[ "$LTO" = wyrm ] && MOD_JOBS=2
+log "模組連結並行度：-j$MOD_JOBS（JOBS=$JOBS）"
+mk -j"$MOD_JOBS" KCFLAGS=-O3 modules
 mk -j"$JOBS" KCFLAGS=-O3 bzImage
 
 log "產物自檢（ZFS 內建符號）"
