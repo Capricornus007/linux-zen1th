@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""把核心版本轉成合法的 apk 版本字串（不含提交哈希）。
+"""把核心版本轉成合法的 apk 版本字串（AUR 風格：X.Y.rN 或 X.Y.rN.g<7位hash>）。
 
-apk-tools 的版本語法（src/version.c）：
-  digit{.digit}...{letter}{_suffix{#}}...{-r#}
-可用 _alpha/_beta/_pre/_rc/_cvs/_svn/_git/_hg/_p 等後綴。
-`~hash` 在 apk 本身合法，但 GitHub release 的 asset 名稱會把 `~` 換成 `.`，
-而且使用者 2026-12-23 要求版本字串不要再出現提交哈希，所以只用數字：
+背景（2026-12-25 使用者最終指示）：「我不想再看到 -r0」、「我要 2.0.r6.ga17a017 這種
+AUR 風格」——不再使用 apk 原生的 `-rN`、`_git`、`~hash`，也不寫 `_gitYYYYMMDD`。
+
+apk-tools 的版本語法（src/version.c）與本倉 apk-tools 補丁（aur-style-version.patch）：
+- 驗證／比較時，`.r[0-9]+` 會轉成 `_p[0-9]+`（post release），
+  `.g[hex]+` 會轉成 `~[hex]`（hash）；metadata 保留原始字串。
+- 因此 `2.0.r6.ga17a017` 在 xiaoxin 的 apk 可以正常驗證、比較、安裝，
+  且排序為 `2.0.r6.ga17a017` > `2.0.r6` > `2.0_git...` > `2.0-rN`。
+
+本核心的對應：
   kernelrelease 7.4.0-xanmod2-next-20261221-zen1th
-  →               7.4.0.20261221-r1
-- 數字基幹 = kernelversion（`make -s kernelversion`，例如 7.4.0；-rcN 會轉成 _rcN 放在日期之前）
+  → 基幹 7.4.0 + next 日期 20261221 + `.r<APK_REV>`（+ `.g<commit>`）
+  → 例如 7.4.0.20261221.r5.gabc1234
+- 數字基幹 = kernelversion（`make -s kernelversion`，例如 7.4.0；-rcN 轉成 _rcN）
 - next 日期 = kernelrelease 的 `-next-YYYYMMDD`（取自 localversion-next）
-- 最後 `-rN` = apk 套件修訂號（APK_REV，預設 1）
-
-apk 版本字串只允許數字與有限的後綴，不能直接放 `7.4.0-xanmod2-next-…`，
-所以用「核心數字版本.上游next日期-r修訂號」來對應核心 release。
+- `.rN` = apk 套件修訂號（APK_REV，預設 1）
+- `.g<7hex>` = 核心快照 git commit 前 7 碼（可省略）
 """
 import re
 import sys
@@ -21,10 +25,14 @@ import sys
 
 def main() -> int:
     if len(sys.argv) < 3:
-        print("usage: apk-version.py <kernelrelease> <kernelversion> [rev]", file=sys.stderr)
+        print(
+            "usage: apk-version.py <kernelrelease> <kernelversion> [rev] [commit]",
+            file=sys.stderr,
+        )
         return 2
     krel, kv = sys.argv[1], sys.argv[2]
     rev = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else "1"
+    commit = sys.argv[4] if len(sys.argv) > 4 else ""
 
     # kernelversion 可能帶 -rcN；拆成數字基幹與 apk 後綴
     m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)*)(?:-rc([0-9]+))?", kv)
@@ -43,7 +51,15 @@ def main() -> int:
         print(f"不合法的修訂號：{rev}", file=sys.stderr)
         return 1
 
-    print(f"{base}{suffix}-r{rev}")
+    gh = ""
+    if commit:
+        commit = commit.lower()
+        if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+            print(f"不合法的提交哈希：{commit}", file=sys.stderr)
+            return 1
+        gh = ".g" + commit[:7]
+
+    print(f"{base}{suffix}.r{rev}{gh}")
     return 0
 
 

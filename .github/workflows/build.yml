@@ -5,10 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       lto:
-        description: 'LTO mode（full＝clang 24 FullLTO；gcc＝GCC LTO／CONFIG_LTO_GCC）'
+        description: 'LTO mode（wyrm＝Wyrm＋GCC＋Clang＋LLVM＋LLD＋LTO，唯一用於發布；full＝clang FullLTO；gcc＝GCC LTO）'
         type: choice
-        options: [full, gcc]
-        default: full
+        options: [wyrm, full, gcc]
+        default: wyrm
       apk_rev:
         description: 'apk 套件修訂號（同一快照重建時改大，例如 2；留空＝1）'
         type: string
@@ -85,9 +85,10 @@ jobs:
               base += "." + d.group(1)
           print(base + suffix)
           ' 2>/dev/null || true)
+          hash=$(git -C /tmp/zen1th-check rev-parse --short=7 HEAD 2>/dev/null || true)
           rm -rf /tmp/zen1th-check
-          echo "远端包: ${remote:-无} / 本轮期望: linux-zen1th-${want:-?}.apk（含 -rN）"
-          if [ -n "$remote" ] && [ -n "$want" ] && { [ "$remote" = "linux-zen1th-${want}.apk" ] || [[ "$remote" == linux-zen1th-${want}-r*.apk ]]; }; then
+          echo "远端包: ${remote:-无} / 本轮期望: linux-zen1th-${want:-?}.r<N>.g${hash:-?}.apk（舊格式 -rN 也視為同版）"
+          if [ -n "$remote" ] && [ -n "$want" ] && [ -n "$hash" ] && { [[ "$remote" == linux-zen1th-${want}.r*.g${hash}.apk ]] || [[ "$remote" == linux-zen1th-${want}-r*.apk ]]; }; then
             echo "版本未变，跳过本轮定时构建"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -182,14 +183,51 @@ jobs:
           mkdir -p /tmp/llvm24-dl
           gh release download llvm24 --repo Capricornus007/llvm-24-toolchain \
             --pattern llvm24-dist.tar.zst --dir /tmp/llvm24-dl
-          echo "e76b79f0439a931c540a56a8efaffb95eea186825f98aea7856827419fb33c49  /tmp/llvm24-dl/llvm24-dist.tar.zst" | sha256sum -c -
+          echo "44a048a3ad12230f8a0ffc244f885d20ecb234692b9680c5dd6ae41835eba89c  /tmp/llvm24-dl/llvm24-dist.tar.zst" | sha256sum -c -
           tar --zstd -xf /tmp/llvm24-dl/llvm24-dist.tar.zst -C /opt
           /opt/llvm24-dist/bin/clang --version | head -1
           /opt/llvm24-dist/bin/ld.lld --version | head -1
+      - name: 取得 Wyrm（Capricornus007/repo release current-apk-repo 的 wyrm APK）
+        if: steps.check.outputs.skip != 'true'
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          set -euo pipefail
+          # wyrm APK 由 Capricornus007/repo 的 current-apk-repo 發布；APK 內含
+          # /usr/bin/wyrm-cc、/usr/bin/wyrm-lto、/usr/lib/wyrm/libplugin.so 等。
+          python3 - <<'PY' > /tmp/wyrm-asset.env
+          import json, os, urllib.request
+          url = "https://api.github.com/repos/Capricornus007/repo/releases/tags/current-apk-repo"
+          req = urllib.request.Request(url, headers={
+              "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+              "Accept": "application/vnd.github+json",
+          })
+          with urllib.request.urlopen(req, timeout=60) as r:
+              data = json.load(r)
+          apks = [a for a in data.get("assets", [])
+                  if a["name"].startswith("wyrm-") and a["name"].endswith(".apk")]
+          if not apks:
+              raise SystemExit("找不到 wyrm APK")
+          a = sorted(apks, key=lambda x: x["name"])[-1]
+          print("WYRM_ASSET=" + a["name"])
+          print("WYRM_URL=" + a["browser_download_url"])
+          PY
+          cat /tmp/wyrm-asset.env
+          . /tmp/wyrm-asset.env
+          rm -rf /tmp/wyrm-dl /tmp/wyrm-extract
+          mkdir -p /tmp/wyrm-dl /tmp/wyrm-extract
+          curl -fsSL --retry 3 --max-time 300 -o "/tmp/wyrm-dl/$WYRM_ASSET" "$WYRM_URL"
+          cd /tmp/wyrm-extract
+          /opt/apk/sbin/apk.static extract "/tmp/wyrm-dl/$WYRM_ASSET"
+          ls -l /tmp/wyrm-extract/usr/bin /tmp/wyrm-extract/usr/lib/wyrm
+          install -m755 /tmp/wyrm-extract/usr/bin/wyrm-cc /usr/bin/wyrm-cc
+          install -m755 /tmp/wyrm-extract/usr/bin/wyrm-lto /usr/bin/wyrm-lto
+          install -d /usr/lib/wyrm
+          cp -a /tmp/wyrm-extract/usr/lib/wyrm/. /usr/lib/wyrm/
+          wyrm-cc --version | head -1
       - name: 建置核心並打包 apk（clang 24 + lld + LTO + ZFS 內建）
         if: steps.check.outputs.skip != 'true'
         env:
-          ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
+          ZEN1TH_LTO: ${{ inputs.lto || 'wyrm' }}
           APK_REV: ${{ inputs.apk_rev }}
         run: |
           set -euo pipefail
@@ -197,15 +235,25 @@ jobs:
           # 探測（CC=clang）會與核心使用同一個 clang 24，而不是 Arch 系統 clang 23
           # （run 51566747484：conftest 用系統 clang 23 報
           # 「unsupported option '-mrecord-mcount'」）。
-          # LLVM 只可以在 full 模式設定：若 gcc 模式繼承 LLVM 前綴，Kbuild 會把 LD
-          # 設成 ld.lld，Kconfig 的 CONFIG_LD_VERSION 對 LLD 是 0（LLD 版本在
-          # CONFIG_LLD_VERSION），LTO_GCC 的 depends on LD_VERSION >= 22700 就不成立，
-          # olddefconfig 會把它改回 LTO_NONE（run 51629142175 實錘）。
-          if [ "$ZEN1TH_LTO" = full ]; then
-            export PATH="/opt/llvm24-dist/bin:$PATH"
-            export LLVM=/opt/llvm24-dist/bin/
-          else
-            unset LLVM
+          # full：clang 24 + lld；wyrm：GCC＋Wyrm plugin（lto1）→ LLVM IR → clang 24 + lld。
+          # 只有 gcc 模式不能設定 LLVM：Kbuild 會把 LD 設成 ld.lld，而舊補丁的
+          # LTO_GCC 只認 LD_VERSION >= 22700，olddefconfig 會把它改回 LTO_NONE
+          # （run 51629142175 實錘）。LLD 模式的 LTO_GCC 依賴已改為
+          # LD_VERSION >= 22700 || LLD_VERSION >= 190100。
+          case "$ZEN1TH_LTO" in
+            full|wyrm)
+              export PATH="/opt/llvm24-dist/bin:/usr/bin:$PATH"
+              export LLVM=/opt/llvm24-dist/bin/
+              ;;
+            *)
+              unset LLVM
+              ;;
+          esac
+          if [ "$ZEN1TH_LTO" = wyrm ]; then
+            export WYRM_CC=wyrm-cc
+            wyrm-cc --version | head -1
+            /opt/llvm24-dist/bin/clang --version | head -1
+            /opt/llvm24-dist/bin/ld.lld --version | head -1
           fi
           JOBS=$(nproc) ZEN1TH_LTO="$ZEN1TH_LTO" sh /home/builder-meta/ci/build-apk.sh \
             /home/builder-meta /home/builder-src /home/builder-zfs /home/builder-apk-stage
@@ -215,7 +263,7 @@ jobs:
       - name: 產物自檢（收口：壞包就紅，不發假包）
         if: steps.check.outputs.skip != 'true'
         env:
-          ZEN1TH_LTO: ${{ inputs.lto || 'full' }}
+          ZEN1TH_LTO: ${{ inputs.lto || 'wyrm' }}
         run: |
           set -euo pipefail
           . /home/builder-apk-stage/info.txt
@@ -279,7 +327,13 @@ jobs:
               grep -qxF 'CONFIG_CC_IS_GCC=y' "$cfg" || { echo "包內 config 非 gcc"; exit 1; }
               grep -qxF 'CONFIG_LD_IS_BFD=y' "$cfg" || { echo "包內 config 非 GNU ld（bfd）"; exit 1; }
               ltoopt=CONFIG_LTO_GCC=y;;
-            *) echo "ZEN1TH_LTO 只允許 full 或 gcc（收到：${ZEN1TH_LTO}）"; exit 1;;
+            wyrm)
+              grep -qxF 'CONFIG_CC_IS_GCC=y' "$cfg" || { echo "包內 config 非 gcc（Wyrm 模式需要 GCC 前端）"; exit 1; }
+              grep -qxF 'CONFIG_LD_IS_LLD=y' "$cfg" || { echo "包內 config 非 lld（Wyrm 模式需要 LLVM／LLD）"; exit 1; }
+              lld_ver=$(sed -n 's/^CONFIG_LLD_VERSION=//p' "$cfg")
+              [ "${lld_ver:-0}" -ge 190100 ] || { echo "包內 LLD 版本過舊（CONFIG_LLD_VERSION=${lld_ver:-0}）"; exit 1; }
+              ltoopt=CONFIG_LTO_GCC=y;;
+            *) echo "ZEN1TH_LTO 只允許 wyrm、full 或 gcc（收到：${ZEN1TH_LTO}）"; exit 1;;
           esac
           grep -qxF "$ltoopt" "$cfg" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-full}）"; exit 1; }
           # GCC LTO 會 inline／改名只被內部呼叫的全域函式（zfs_init 不一定以原名存在），

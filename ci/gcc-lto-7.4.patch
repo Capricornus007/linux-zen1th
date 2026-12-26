@@ -194,7 +194,7 @@ index 302a70a93..1e9a1f8d1 100644
 +	bool "gcc LTO"
 +	depends on ARCH_SUPPORTS_LTO_GCC && CC_IS_GCC
 +	depends on GCC_VERSION >= 100300
-+	depends on LD_VERSION >= 22700
++	depends on LD_VERSION >= 22700 || LLD_VERSION >= 190100
 +	depends on !BAD_AR
 +	select LTO
 +	help
