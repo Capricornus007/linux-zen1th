@@ -221,22 +221,22 @@ jobs:
           # wyrm APK 由 xiaoxin 的 xiaoxin-local.rsa 簽章；apk.static extract 會驗簽，
           # 需先把公鑰放進信任目錄，否則報 UNTRUSTED signature。
           mkdir -p /etc/apk/keys
-          cat > /etc/apk/keys/xiaoxin-local.rsa.pub <<'PUBKEY'
------BEGIN PUBLIC KEY-----
-MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEArmAwx6pu8fGa6WRO4Hse
-ZfFth4gRibXCZGxgj3zgtf6J9hh2sk8QD8bp19Glwl4QtKr81pHnvdUdfdwdm4wk
-dXGzdzNsMomE1yjwbiQ41MLhmOTRiquzxFZ3f1lumWtinnU1li78vxGw8n8DgxBF
-xnj+1yBM6eZX949zev7KgQsMi1e8d75lnoRyVp+PmwnfDdM3QUPxJYzwEsHUznDQ
-9wS9zRjvP9IpER82qV72i3nkOR7QqS9jR1WBAMzRLNiXUSYfqUG6b7DagW/Dv3G8
-7u0H1zXRG3yc98YzR66EXUsoAkhwyGrt+Af8GAXHWZed5rE64CHK4Km9ZE2ePbTY
-KZccYHlXwqvK+tx0I+3ygBfUf3WUn05u8XKnGDBdLcD/PNOpVLr0ZzhjcD7YMKmt
-QfavTnefEbi6ivGye1ekDHrzbl48wn4V3q2O+YRcHkamzNpiP57Ch7JQkmR2uFqd
-/4WW3oGnA0CFCUbErZqhFJ/Bfsg96yOwMAUH2J+p8nZhgTo5AFc06GnCEl8+0V4D
-1Z6vowd3lrUScE7aco6kafpiSeSmCJ7F391lagudkJEduxNX2RE+YHgJ/NMg6neO
-sOrSLSkQzH98if6gbWXVU7wM5Q7S1ZyQCpRYni8w8jh7ulwHJ8sB0umYVjoem/2s
-rrwy2Cb+B/c+ZX/plHyailMCAwEAAQ==
------END PUBLIC KEY-----
-PUBKEY
+          cat <<'PUBKEY' | sed 's/^          //' > /etc/apk/keys/xiaoxin-local.rsa.pub
+          -----BEGIN PUBLIC KEY-----
+          MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEArmAwx6pu8fGa6WRO4Hse
+          ZfFth4gRibXCZGxgj3zgtf6J9hh2sk8QD8bp19Glwl4QtKr81pHnvdUdfdwdm4wk
+          dXGzdzNsMomE1yjwbiQ41MLhmOTRiquzxFZ3f1lumWtinnU1li78vxGw8n8DgxBF
+          xnj+1yBM6eZX949zev7KgQsMi1e8d75lnoRyVp+PmwnfDdM3QUPxJYzwEsHUznDQ
+          9wS9zRjvP9IpER82qV72i3nkOR7QqS9jR1WBAMzRLNiXUSYfqUG6b7DagW/Dv3G8
+          7u0H1zXRG3yc98YzR66EXUsoAkhwyGrt+Af8GAXHWZed5rE64CHK4Km9ZE2ePbTY
+          KZccYHlXwqvK+tx0I+3ygBfUf3WUn05u8XKnGDBdLcD/PNOpVLr0ZzhjcD7YMKmt
+          QfavTnefEbi6ivGye1ekDHrzbl48wn4V3q2O+YRcHkamzNpiP57Ch7JQkmR2uFqd
+          /4WW3oGnA0CFCUbErZqhFJ/Bfsg96yOwMAUH2J+p8nZhgTo5AFc06GnCEl8+0V4D
+          1Z6vowd3lrUScE7aco6kafpiSeSmCJ7F391lagudkJEduxNX2RE+YHgJ/NMg6neO
+          sOrSLSkQzH98if6gbWXVU7wM5Q7S1ZyQCpRYni8w8jh7ulwHJ8sB0umYVjoem/2s
+          rrwy2Cb+B/c+ZX/plHyailMCAwEAAQ==
+          -----END PUBLIC KEY-----
+          PUBKEY
           cd /tmp/wyrm-extract
           /opt/apk/sbin/apk.static extract "/tmp/wyrm-dl/$WYRM_ASSET"
           ls -l /tmp/wyrm-extract/usr/bin /tmp/wyrm-extract/usr/lib/wyrm
