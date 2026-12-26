@@ -116,12 +116,37 @@ done
 grep -qE 'select SND_SOC_NAU8821$' "$KSRC/sound/soc/amd/acp/Kconfig" \
   || fail "sound/soc/amd/acp/Kconfig 少了 select SND_SOC_NAU8821"
 
-# 2026-12-25 修正：sound/soc/sof/amd/acp-common.c 無條件引用 acp_probes_register／
-# acp_probes_unregister（由 acp-probes.o 提供），而 acp-probes.o 只有在
-# SND_SOC_SOF_ACP_PROBES 設定時才編入。上游 master 的 SND_SOC_SOF_AMD_COMMON 有
-# select 它；本樹缺少時 modpost 會報 undefined symbol。不可移除這個 select。
-grep -qE '^[[:space:]]*select SND_SOC_SOF_ACP_PROBES$' "$KSRC/sound/soc/sof/amd/Kconfig" \
-  || fail "sound/soc/sof/amd/Kconfig 缺少 select SND_SOC_SOF_ACP_PROBES（acp-common.c 需要 acp_probes_register）"
+# 2026-12-26 修正：SND_SOC_SOF_AMD_COMMON → select SND_SOC_SOF_ACP_PROBES →
+# select SND_SOC_SOF_DEBUG_PROBES，導致即使 baseconfig/keep.fragment 都寫
+# "# CONFIG_SND_SOC_SOF_DEBUG_PROBES is not set"，olddefconfig 仍會把它開成 =m，
+# 觸發 config 自檢失敗（run 51949483137／51951072504）。
+# acp-common.c 無條件引用 acp_probes_register／acp_probes_unregister（由
+# acp-probes.c 提供），而 acp-probes.c 沒有 CONFIG_SND_SOC_SOF_DEBUG_PROBES
+# 條件編譯，sof_client_dev_register 也只依賴 CONFIG_SND_SOC_SOF_CLIENT（仍為 m）；
+# 因此移除 Kconfig 的 select，改為無條件把 acp-probes.o 編進 snd-sof-amd-acp.o，
+# 既徹底關掉 DEBUG_PROBES，也不會讓 acp-common.c 出現 undefined symbol。
+python3 - "$KSRC/sound/soc/sof/amd/Kconfig" "$KSRC/sound/soc/sof/amd/Makefile" <<'PY'
+import pathlib, sys
+kconfig = pathlib.Path(sys.argv[1])
+makefile = pathlib.Path(sys.argv[2])
+old_sel = "\tselect SND_SOC_SOF_ACP_PROBES\n"
+s = kconfig.read_text()
+if old_sel in s:
+    kconfig.write_text(s.replace(old_sel, "", 1))
+elif "select SND_SOC_SOF_ACP_PROBES" in s:
+    raise SystemExit("sound/soc/sof/amd/Kconfig 仍有 select SND_SOC_SOF_ACP_PROBES")
+m = makefile.read_text()
+old_obj = "snd-sof-amd-acp-$(CONFIG_SND_SOC_SOF_ACP_PROBES) += acp-probes.o"
+new_obj = "snd-sof-amd-acp-y += acp-probes.o"
+if old_obj in m:
+    makefile.write_text(m.replace(old_obj, new_obj, 1))
+elif new_obj not in m:
+    raise SystemExit("sound/soc/sof/amd/Makefile 找不到 acp-probes.o 目標")
+PY
+! grep -qE 'select SND_SOC_SOF_ACP_PROBES' "$KSRC/sound/soc/sof/amd/Kconfig" \
+  || fail "sound/soc/sof/amd/Kconfig 仍 select SND_SOC_SOF_ACP_PROBES"
+grep -qxF 'snd-sof-amd-acp-y += acp-probes.o' "$KSRC/sound/soc/sof/amd/Makefile" \
+  || fail "sound/soc/sof/amd/Makefile 未無條件編入 acp-probes.o"
 
 # 2026-12-25 精簡：以下 Kconfig 會 select ACPI_NHLT／SND_INTEL_NHLT／SND_INTEL_SOUNDWIRE_ACPI，
 # 本機（AMD）不需要 Intel NHLT／SoundWire ACPI；移除所有 select，搭配 config/keep.fragment 停用。
@@ -286,6 +311,7 @@ scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
 # PCSPKR_PLATFORM 的 Kconfig 提示藏在 EXPERT 下（init/Kconfig），不開 EXPERT 時
 # olddefconfig 會用 default y 把我們 -d 掉的 PCSPKR_PLATFORM 又開回來（run 51245770179 實錘）。
 scripts/config -e EXPERT
+scripts/config -k -d SND_SOC_SOF_DEBUG_PROBES
 case "$LTO" in
   full) scripts/config -e LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE -d LTO_GCC ;;
   gcc)  scripts/config -d LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE -e LTO_GCC ;;
