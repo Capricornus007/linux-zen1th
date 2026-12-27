@@ -17,6 +17,12 @@ ZFSRC=${3:?zfs-src}
 STAGE=${4:?stage-root}
 JOBS=${JOBS:-$(nproc)}
 LTO=${ZEN1TH_LTO:-full}
+# Wyrm 的 lto1→libplugin→clang/lld 單一連結就非常吃記憶體；runner 16Gi+34Gi swap
+# 仍在高並行時失聯且日誌遺失（run 51964098477／52008077554）。
+# 限縮 wyrm 模式編譯與模組連結並行度換取穩定（full/gcc 模式不變）。
+if [ "$LTO" = wyrm ]; then
+  [ "$JOBS" -gt 4 ] && JOBS=4
+fi
 # LLVM=1 使用系統 clang；也可指定工具鏈前綴（例如 /opt/llvm24-dist/bin/）以固定用 clang 24。
 LLVM=${LLVM:-1}
 LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
@@ -24,7 +30,11 @@ LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
 log() { echo "=== [$(date -u +%H:%M:%S)] $* ==="; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
-# LTO 模式：full＝clang 24 + lld + FullLTO（預設）；gcc＝GCC + GNU ld + LTO（CONFIG_LTO_GCC）。
+# LTO 模式：
+#   full＝clang 24 + lld + FullLTO（預設）
+#   gcc＝GCC + GNU ld + LTO（CONFIG_LTO_GCC）
+#   wyrm＝Wyrm（GCC plugin：GIMPLE→LLVM IR）＋GCC 17＋Clang 24＋LLVM 24＋LLD 24＋LTO：
+#         GCC 前端／GCC LTO 的 lto1 經 Wyrm 產生 LLVM IR，再由 clang＋lld 編譯連結。
 # ZFS_ENV 傳給 OpenZFS configure 的編譯器設定：
 #   full：KERNEL_LLVM 必須是與核心相同的 clang 24 前綴（例如 /opt/llvm24-dist/bin/）。
 #         核心 .config 由 clang 24 產生，CONFIG_FTRACE_MCOUNT_USE_CC=y 會讓 Kbuild
@@ -41,7 +51,16 @@ fail() { echo "ERROR: $*" >&2; exit 1; }
 case "$LTO" in
   full) MK_ARGS="LLVM=$LLVM"; ZFS_ENV="KERNEL_LLVM=$LLVM" ;;
   gcc)  unset LLVM; MK_ARGS="CC=gcc"; ZFS_ENV="KERNEL_CC=gcc" ;;
-  *)    fail "ZEN1TH_LTO 只允許 full（clang FullLTO）或 gcc（GCC LTO）；收到：$LTO" ;;
+  wyrm)
+    WYRM_CC=${WYRM_CC:-wyrm-cc}
+    command -v "$WYRM_CC" >/dev/null 2>&1 \
+      || fail "找不到 Wyrm 編譯器驅動：$WYRM_CC（應由 wyrm APK 提供 /usr/bin/wyrm-cc）"
+    command -v wyrm-lto >/dev/null 2>&1 \
+      || fail "找不到 wyrm-lto（應由 wyrm APK 提供 /usr/bin/wyrm-lto）"
+    MK_ARGS="LLVM=$LLVM CC=$WYRM_CC"
+    ZFS_ENV="KERNEL_LLVM=$LLVM KERNEL_CC=$WYRM_CC"
+    ;;
+  *)    fail "ZEN1TH_LTO 只允許 full（clang FullLTO）、gcc（GCC LTO）或 wyrm（Wyrm＋GCC＋Clang＋LLVM＋LLD＋LTO）；收到：$LTO" ;;
 esac
 mk() { make $MK_ARGS "$@"; }
 
@@ -52,7 +71,7 @@ echo "${LOCALVERSION}" > localversion.20-pkgname
 
 # GCC LTO 需要內核本身沒有的 CONFIG_LTO_GCC（上游 7.4 只有 Clang LTO）。
 # 補丁本倉 patch 放在 ci/gcc-lto-7.4.patch（apk 分支；merge-bot 會同步進 zen1th 快照）。
-if [ "$LTO" = gcc ]; then
+if [ "$LTO" = gcc ] || [ "$LTO" = wyrm ]; then
   log "套用 GCC LTO 補丁（ci/gcc-lto-7.4.patch）"
   GLP="$META/ci/gcc-lto-7.4.patch"
   [ -s "$GLP" ] || fail "找不到 GCC LTO 補丁：$GLP"
@@ -103,18 +122,37 @@ done
 grep -qE 'select SND_SOC_NAU8821$' "$KSRC/sound/soc/amd/acp/Kconfig" \
   || fail "sound/soc/amd/acp/Kconfig 少了 select SND_SOC_NAU8821"
 
-# 2026-12-25 精簡：SOF AMD common 強制 select SND_SOC_SOF_ACP_PROBES → snd-sof-probes，
-# 本機不需要 debug probes；移除這個 select。
-log "sound/soc/sof/amd/Kconfig：移除 SND_SOC_SOF_ACP_PROBES select"
-python3 - "$KSRC/sound/soc/sof/amd/Kconfig" <<'PY'
+# 2026-12-26 修正：SND_SOC_SOF_AMD_COMMON → select SND_SOC_SOF_ACP_PROBES →
+# select SND_SOC_SOF_DEBUG_PROBES，導致即使 baseconfig/keep.fragment 都寫
+# "# CONFIG_SND_SOC_SOF_DEBUG_PROBES is not set"，olddefconfig 仍會把它開成 =m，
+# 觸發 config 自檢失敗（run 51949483137／51951072504）。
+# acp-common.c 無條件引用 acp_probes_register／acp_probes_unregister（由
+# acp-probes.c 提供），而 acp-probes.c 沒有 CONFIG_SND_SOC_SOF_DEBUG_PROBES
+# 條件編譯，sof_client_dev_register 也只依賴 CONFIG_SND_SOC_SOF_CLIENT（仍為 m）；
+# 因此移除 Kconfig 的 select，改為無條件把 acp-probes.o 編進 snd-sof-amd-acp.o，
+# 既徹底關掉 DEBUG_PROBES，也不會讓 acp-common.c 出現 undefined symbol。
+python3 - "$KSRC/sound/soc/sof/amd/Kconfig" "$KSRC/sound/soc/sof/amd/Makefile" <<'PY'
 import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text()
-s = s.replace("\tselect SND_SOC_SOF_ACP_PROBES\n", "", 1)
-p.write_text(s)
+kconfig = pathlib.Path(sys.argv[1])
+makefile = pathlib.Path(sys.argv[2])
+old_sel = "\tselect SND_SOC_SOF_ACP_PROBES\n"
+s = kconfig.read_text()
+if old_sel in s:
+    kconfig.write_text(s.replace(old_sel, "", 1))
+elif "select SND_SOC_SOF_ACP_PROBES" in s:
+    raise SystemExit("sound/soc/sof/amd/Kconfig 仍有 select SND_SOC_SOF_ACP_PROBES")
+m = makefile.read_text()
+old_obj = "snd-sof-amd-acp-$(CONFIG_SND_SOC_SOF_ACP_PROBES) += acp-probes.o"
+new_obj = "snd-sof-amd-acp-y += acp-probes.o"
+if old_obj in m:
+    makefile.write_text(m.replace(old_obj, new_obj, 1))
+elif new_obj not in m:
+    raise SystemExit("sound/soc/sof/amd/Makefile 找不到 acp-probes.o 目標")
 PY
-grep -qE 'select SND_SOC_SOF_ACP_PROBES$' "$KSRC/sound/soc/sof/amd/Kconfig" \
-  && fail "sound/soc/sof/amd/Kconfig 仍 select SND_SOC_SOF_ACP_PROBES"
+! grep -qE 'select SND_SOC_SOF_ACP_PROBES' "$KSRC/sound/soc/sof/amd/Kconfig" \
+  || fail "sound/soc/sof/amd/Kconfig 仍 select SND_SOC_SOF_ACP_PROBES"
+grep -qxF 'snd-sof-amd-acp-y += acp-probes.o' "$KSRC/sound/soc/sof/amd/Makefile" \
+  || fail "sound/soc/sof/amd/Makefile 未無條件編入 acp-probes.o"
 
 # 2026-12-25 精簡：以下 Kconfig 會 select ACPI_NHLT／SND_INTEL_NHLT／SND_INTEL_SOUNDWIRE_ACPI，
 # 本機（AMD）不需要 Intel NHLT／SoundWire ACPI；移除所有 select，搭配 config/keep.fragment 停用。
@@ -279,10 +317,16 @@ scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
 # PCSPKR_PLATFORM 的 Kconfig 提示藏在 EXPERT 下（init/Kconfig），不開 EXPERT 時
 # olddefconfig 會用 default y 把我們 -d 掉的 PCSPKR_PLATFORM 又開回來（run 51245770179 實錘）。
 scripts/config -e EXPERT
+scripts/config -k -d SND_SOC_SOF_DEBUG_PROBES
 case "$LTO" in
   full) scripts/config -e LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE -d LTO_GCC ;;
   gcc)  scripts/config -d LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE -e LTO_GCC ;;
-  *) fail "ZEN1TH_LTO 只允許 full 或 gcc（收到：$LTO）";;
+  wyrm) scripts/config -d LTO_CLANG_FULL     -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST -d LTO_NONE -e LTO_GCC
+        # 2026-12-26：Wyrm 不產生 DWARF debug info，pahole 無法為模組產生 split BTF
+        # （modfinal 會報「FAILED: load BTF from <module>.ko.BTF.1」）。
+        # 關閉模組 BTF；核心 BTF 仍保留（type 資訊僅有基礎型別）。
+        scripts/config -d DEBUG_INFO_BTF_MODULES ;;
+  *) fail "ZEN1TH_LTO 只允許 full、gcc 或 wyrm（收到：$LTO）";;
 esac
 scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
 mk olddefconfig
@@ -296,6 +340,17 @@ if [ "$LTO" = gcc ]; then
   grep -qx 'CONFIG_CC_IS_GCC=y' .config || fail "核心必須用 gcc 編譯（CONFIG_CC_IS_GCC 不是 y）"
   grep -qx 'CONFIG_LD_IS_BFD=y' .config || fail "GCC LTO 必須使用 GNU ld（CONFIG_LD_IS_BFD 不是 y）"
   grep -qx 'CONFIG_LTO_GCC=y' .config || fail "核心必須啟用 CONFIG_LTO_GCC=y"
+elif [ "$LTO" = wyrm ]; then
+  # Wyrm＝GCC 前端／GCC LTO（lto1）＋Wyrm plugin（GIMPLE→LLVM IR）＋clang＋lld：
+  # CC 是 wyrm-cc（gcc），LD 必須是 LLD（LLVM 前綴），LTO 是 CONFIG_LTO_GCC。
+  grep -qx 'CONFIG_CC_IS_GCC=y' .config || fail "Wyrm 模式必須由 GCC 前端編譯（CONFIG_CC_IS_GCC 不是 y）"
+  grep -qx 'CONFIG_LD_IS_LLD=y' .config || fail "Wyrm 模式必須使用 lld（CONFIG_LD_IS_LLD 不是 y；LLVM=$LLVM）"
+  LLD_VER=$(sed -n 's/^CONFIG_LLD_VERSION=//p' .config)
+  [ "$LLD_VER" -ge 190100 ] 2>/dev/null || fail "Wyrm 模式需要 LLD >= 19.1（目前 CONFIG_LLD_VERSION=${LLD_VER:-0}）"
+  GCC_VER=$(sed -n 's/^CONFIG_GCC_VERSION=//p' .config)
+  [ "$GCC_VER" -ge 100300 ] 2>/dev/null || fail "Wyrm 模式需要 GCC >= 10.3（目前 CONFIG_GCC_VERSION=${GCC_VER:-0}）"
+  grep -qx 'CONFIG_LTO_GCC=y' .config || fail "核心必須啟用 CONFIG_LTO_GCC=y"
+  log "Wyrm 工具鏈：CC=$WYRM_CC、LLVM=$LLVM、LLD_VERSION=$LLD_VER、GCC_VERSION=$GCC_VER"
 else
   CLANG_VER=$(sed -n 's/^CONFIG_CLANG_VERSION=//p' .config)
   log "CONFIG_CLANG_VERSION=${CLANG_VER:-0}"
@@ -373,6 +428,7 @@ done
 case "$LTO" in
   full) check_cfg CONFIG_CC_IS_CLANG=y; check_cfg CONFIG_LD_IS_LLD=y; check_cfg CONFIG_LTO_CLANG_FULL=y ;;
   gcc)  check_cfg CONFIG_CC_IS_GCC=y;   check_cfg CONFIG_LD_IS_BFD=y;  check_cfg CONFIG_LTO_GCC=y ;;
+  wyrm) check_cfg CONFIG_CC_IS_GCC=y;   check_cfg CONFIG_LD_IS_LLD=y;  check_cfg CONFIG_LTO_GCC=y ;;
 esac
 # 停用的選項在 .config 可能整行不出現（依賴被關時 Kconfig 可能省略），
 # 所以檢查「沒有 CONFIG_X=y/m」而不是硬找 not set 行。
@@ -414,7 +470,13 @@ grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 zn
 
 log "編譯核心（$MK_ARGS + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules 再 bzImage，避免連結時還並行編譯）"
 mk -j"$JOBS" KCFLAGS=-O3 vmlinux
-mk -j"$JOBS" KCFLAGS=-O3 modules
+# Wyrm 模式的模組連結要跑 lto1 → libplugin → clang/lld，單一 amdgpu.ko 就吃很多記憶體；
+# 以 -j$(nproc) 並行連結多個模組曾讓 runner 直接失聯、連日誌都遺失（run 51964098477）。
+# 限縮並行度換取穩定（xiaoxin 上是序列連結完整通過）。
+MOD_JOBS=$JOBS
+[ "$LTO" = wyrm ] && MOD_JOBS=1
+log "模組連結並行度：-j$MOD_JOBS（JOBS=$JOBS）"
+mk -j"$MOD_JOBS" KCFLAGS=-O3 modules
 mk -j"$JOBS" KCFLAGS=-O3 bzImage
 
 log "產物自檢（ZFS 內建符號）"
@@ -460,9 +522,10 @@ fi
 [ -s "$HDR/Module.symvers" ] || fail "headers 缺 Module.symvers"
 [ -L "$STAGE/hdr/lib/modules/$KREL/build" ] || fail "headers 缺 build 符號連結"
 
-# apk 版本：kernelversion + next 日期 + 修訂號（不含提交哈希；apk 語法與 GitHub asset 命名限制見 apk-version.py）
-APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "${APK_REV:-1}")
+# apk 版本：AUR 風格 X.Y.rN.g<7位hash>（見 apk-version.py）
+KCOMMIT=$(git -C "$KSRC" rev-parse --short=7 HEAD 2>/dev/null || true)
+APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "${APK_REV:-1}" "$KCOMMIT")
 echo "apk_version=$APK_VER"
-printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nLTO=%s\n' \
-  "$KREL" "$KV" "$APK_VER" "$LTO" > "$STAGE/info.txt"
+printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nKCOMMIT=%s\nLTO=%s\n' \
+  "$KREL" "$KV" "$APK_VER" "$KCOMMIT" "$LTO" > "$STAGE/info.txt"
 log "建置完成：$KREL／apk $APK_VER"
