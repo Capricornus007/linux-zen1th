@@ -17,6 +17,12 @@ ZFSRC=${3:?zfs-src}
 STAGE=${4:?stage-root}
 JOBS=${JOBS:-$(nproc)}
 LTO=${ZEN1TH_LTO:-full}
+# Wyrm 的 lto1→libplugin→clang/lld 單一連結就非常吃記憶體；runner 16Gi+34Gi swap
+# 仍在高並行時失聯且日誌遺失（run 51964098477／52008077554）。
+# 限縮 wyrm 模式編譯與模組連結並行度換取穩定（full/gcc 模式不變）。
+if [ "$LTO" = wyrm ]; then
+  [ "$JOBS" -gt 4 ] && JOBS=4
+fi
 # LLVM=1 使用系統 clang；也可指定工具鏈前綴（例如 /opt/llvm24-dist/bin/）以固定用 clang 24。
 LLVM=${LLVM:-1}
 LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
@@ -468,7 +474,7 @@ mk -j"$JOBS" KCFLAGS=-O3 vmlinux
 # 以 -j$(nproc) 並行連結多個模組曾讓 runner 直接失聯、連日誌都遺失（run 51964098477）。
 # 限縮並行度換取穩定（xiaoxin 上是序列連結完整通過）。
 MOD_JOBS=$JOBS
-[ "$LTO" = wyrm ] && MOD_JOBS=2
+[ "$LTO" = wyrm ] && MOD_JOBS=1
 log "模組連結並行度：-j$MOD_JOBS（JOBS=$JOBS）"
 mk -j"$MOD_JOBS" KCFLAGS=-O3 modules
 mk -j"$JOBS" KCFLAGS=-O3 bzImage
