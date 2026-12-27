@@ -38,20 +38,19 @@ jobs:
           echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > /etc/pacman.d/mirrorlist
           pacman -Syu --noconfirm --needed base-devel git bc flex bison openssl python perl rsync \
             cpio zstd libtraceevent pahole github-cli clang lld llvm libtirpc curl tar gzip cmake ninja
-          # apk-tools v3（mkpkg／mkndx）：Arch 容器沒有 apk，用 Alpine 官方靜態檔。
+          # apk-tools 3.0.8-mlfs：Arch 容器沒有 apk；Alpine 官方 apk-tools-static
+          # 3.0.15-r0 的 --info version: 會拒絕 AUR 風格 7.4.0.YYYYMMDD.rN.g<hash>
+          # （run 52072696207 實錘），而 xiaoxin 的 apk-tools 3.0.8-r1 接受該格式，
+          # 故直接取 xiaoxin 同版本二進位＋libapk.so.3.0.0（glibc/xz/zstd 與 Arch 相容）。
           mkdir -p /opt/apk
-          curl -fsSL --retry 3 --max-time 120 -o /tmp/APKINDEX.tar.gz \
-            https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/APKINDEX.tar.gz
-          # 不可把 tar 直接管進「提早 exit 的 awk」：set -o pipefail 下 tar 吃 SIGPIPE＝141
-          # （run 51245481280 實錘）。先落檔再解析。
-          tar -xzf /tmp/APKINDEX.tar.gz -O APKINDEX > /tmp/APKINDEX
-          APKVER=$(awk '/^P:apk-tools-static$/{f=1;next} /^$/{f=0} f&&/^V:/{print substr($0,3); exit}' /tmp/APKINDEX)
-          [ -n "$APKVER" ] || { echo "::error::查不到 apk-tools-static 版本"; exit 1; }
-          echo "apk-tools-static=$APKVER"
-          curl -fsSL --retry 3 --max-time 120 -o /tmp/apk-tools-static.apk \
-            "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/apk-tools-static-${APKVER}.apk"
-          tar -xzf /tmp/apk-tools-static.apk -C /opt/apk
-          /opt/apk/sbin/apk.static --version
+          curl -fsSL --retry 3 --max-time 120 -o /tmp/apk-tools.tar.zst \
+            https://github.com/Capricornus007/repo/releases/download/current-apk-repo/apk-tools-3.0.8-mlfs-x86_64.tar.zst
+          echo 'eebfcf8ddf59bc41338e7e7913f76b437ca3983c89c636bea0b5caa37b681af9  /tmp/apk-tools.tar.zst' | sha256sum -c -
+          tar --zstd -xf /tmp/apk-tools.tar.zst -C /opt/apk
+          echo '/opt/apk/lib' > /etc/ld.so.conf.d/apk308.conf
+          ldconfig
+          /opt/apk/bin/apk --version
+          /opt/apk/bin/apk mkpkg --info name:version-check --info version:7.4.0.20261221.r1.ga02288f --info arch:x86_64 -o /tmp/version-check.apk /dev/null
       - name: 定时触发先查版本（未变则跳过，避免每 3 小时白编几个小时）
         id: check
         if: github.event_name == 'schedule'
@@ -238,7 +237,7 @@ jobs:
           -----END PUBLIC KEY-----
           PUBKEY
           cd /tmp/wyrm-extract
-          /opt/apk/sbin/apk.static extract "/tmp/wyrm-dl/$WYRM_ASSET"
+          /opt/apk/bin/apk extract "/tmp/wyrm-dl/$WYRM_ASSET"
           ls -l /tmp/wyrm-extract/usr/bin /tmp/wyrm-extract/usr/lib/wyrm
           install -m755 /tmp/wyrm-extract/usr/bin/wyrm-cc /usr/bin/wyrm-cc
           install -m755 /tmp/wyrm-extract/usr/bin/wyrm-lto /usr/bin/wyrm-lto
@@ -289,7 +288,7 @@ jobs:
             /home/builder-meta /home/builder-src /home/builder-zfs /home/builder-apk-stage
           sh /home/builder-meta/ci/pack-apk.sh \
             /home/builder-apk-stage /home/builder-out \
-            /opt/apk/sbin/apk.static /tmp/apkkey/xiaoxin-local.rsa /tmp/apkkey/keys
+            /opt/apk/bin/apk /tmp/apkkey/xiaoxin-local.rsa /tmp/apkkey/keys
       - name: 產物自檢（收口：壞包就紅，不發假包）
         if: steps.check.outputs.skip != 'true'
         env:
