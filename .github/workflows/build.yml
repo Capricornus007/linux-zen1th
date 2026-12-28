@@ -365,6 +365,11 @@ jobs:
             *) echo "ZEN1TH_LTO 只允許 wyrm、full 或 gcc（收到：${ZEN1TH_LTO}）"; exit 1;;
           esac
           grep -qxF "$ltoopt" "$cfg" || { echo "包內 config 缺 $ltoopt（ZEN1TH_LTO=${ZEN1TH_LTO:-full}）"; exit 1; }
+          # 單一 vmlinuz 路線：內嵌 rootfs 與 AMD microcode 必須在包內 config 中
+          grep -q '^CONFIG_INITRAMFS_SOURCE="/tmp/xiaoxin-dracut-rootfs"' "$cfg" \
+            || { echo "包內 config 缺 CONFIG_INITRAMFS_SOURCE（單一 vmlinuz 失效）"; exit 1; }
+          grep -qxF 'CONFIG_EXTRA_FIRMWARE="amd-ucode/microcode_amd_fam19h.bin"' "$cfg" \
+            || { echo "包內 config 缺 CONFIG_EXTRA_FIRMWARE（內嵌 microcode 失效）"; exit 1; }
           # GCC LTO 會 inline／改名只被內部呼叫的全域函式（zfs_init 不一定以原名存在），
           # 改統計所有含 zfs 的符號；clang FullLTO 版為 4215 個。
           zfs_syms=$(grep -cE ' [A-Za-z0-9_.]*zfs[A-Za-z0-9_.]*$' "/home/builder-apk-stage/img/boot/System.map-$KERNEL_RELEASE" || true)

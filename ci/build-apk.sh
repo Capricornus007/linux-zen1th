@@ -329,6 +329,41 @@ case "$LTO" in
   *) fail "ZEN1TH_LTO 只允許 full、gcc 或 wyrm（收到：$LTO）";;
 esac
 scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO_BTF
+
+# 2026-12-28 單一 vmlinuz 路線：ZBM 只接受單一內核檔，故把已驗證的 dracut rootfs
+# 與 AMD fam19h microcode 直接編進 bzImage（CONFIG_INITRAMFS_SOURCE +
+# CONFIG_EXTRA_FIRMWARE），讓 /boot 只放一颗 vmlinuz 就能掛起 ZFS root。
+# 兩份原料由 xiaoxin 產生、上傳 Capricornus007/repo release current-apk-repo，
+# 以 sha256 鎖定；日後 rootfs／microcode 更新都要重跑本 CI（整套 Wyrm 參與）。
+EMBED=${ZEN1TH_EMBED_INITRAMFS:-1}
+if [ "$EMBED" = 1 ]; then
+  ROOTFS_DIR="${ZEN1TH_ROOTFS_DIR:-/tmp/xiaoxin-dracut-rootfs}"
+  FW_DIR="${ZEN1TH_FW_DIR:-/tmp/xiaoxin-firmware}"
+  ROOTFS_SHA="${ZEN1TH_ROOTFS_SHA:-8042fa77f4669e178872e44c66a5af59b807cf7cf5ca48402d321151c5cd0149}"
+  UCODE_SHA="${ZEN1TH_UCODE_SHA:-125fd67aa83e31e959a818906bc6581e0e3b9bc3fa348e175052cecacb495f2d}"
+  REL_URL="https://github.com/Capricornus007/repo/releases/download/current-apk-repo"
+  log "下載內嵌 rootfs 與 AMD microcode（sha256 鎖定）"
+  rm -rf "$ROOTFS_DIR" "$FW_DIR" /tmp/xiaoxin-dracut-rootfs.tar.zst /tmp/microcode_amd_fam19h.bin
+  curl -fsSL --retry 3 --max-time 300 -o /tmp/xiaoxin-dracut-rootfs.tar.zst "$REL_URL/xiaoxin-dracut-rootfs.tar.zst" \
+    || fail "下載 xiaoxin-dracut-rootfs.tar.zst 失敗"
+  curl -fsSL --retry 3 --max-time 300 -o /tmp/microcode_amd_fam19h.bin "$REL_URL/microcode_amd_fam19h.bin" \
+    || fail "下載 microcode_amd_fam19h.bin 失敗"
+  printf '%s  /tmp/xiaoxin-dracut-rootfs.tar.zst\n' "$ROOTFS_SHA" | sha256sum -c - || fail "rootfs sha256 不符"
+  printf '%s  /tmp/microcode_amd_fam19h.bin\n' "$UCODE_SHA" | sha256sum -c - || fail "microcode sha256 不符"
+  mkdir -p "$ROOTFS_DIR" "$FW_DIR/amd-ucode"
+  tar --zstd -xf /tmp/xiaoxin-dracut-rootfs.tar.zst -C "$ROOTFS_DIR" \
+    || fail "解開 xiaoxin-dracut-rootfs.tar.zst 失敗"
+  chown -R 0:0 "$ROOTFS_DIR" "$FW_DIR"
+  cp /tmp/microcode_amd_fam19h.bin "$FW_DIR/amd-ucode/microcode_amd_fam19h.bin"
+  [ -x "$ROOTFS_DIR/init" ] || fail "內嵌 rootfs 缺 /init"
+  [ -s "$FW_DIR/amd-ucode/microcode_amd_fam19h.bin" ] || fail "內嵌 microcode 為空"
+  # 路徑在首次 olddefconfig 前就固定，之後 ZFS copy-builtin 的 olddefconfig 不改動字串，
+  # 第一次 vmlinux 編譯即把完整 rootfs 與 microcode 編入 bzImage。
+  scripts/config --set-str INITRAMFS_SOURCE "$ROOTFS_DIR"
+  scripts/config --set-str EXTRA_FIRMWARE "amd-ucode/microcode_amd_fam19h.bin"
+  scripts/config --set-str EXTRA_FIRMWARE_DIR "$FW_DIR"
+  scripts/config -e MICROCODE -e INITRAMFS_COMPRESSION_GZIP
+fi
 mk olddefconfig
 
 KREL=$(mk -s kernelrelease)
@@ -467,6 +502,13 @@ for o in DRM_NOUVEAU SECURITY_SELINUX SECURITY_APPARMOR; do
   grep -E "^(# )?CONFIG_${o}( |=" .config || echo "CONFIG_${o}：未設定"
 done
 grep -q 'march=znver3' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 znver3 映射"
+if [ "$EMBED" = 1 ]; then
+  grep -qxF "CONFIG_INITRAMFS_SOURCE=\"$ROOTFS_DIR\"" .config \
+    || fail "內嵌 rootfs 設定遺失（CONFIG_INITRAMFS_SOURCE）"
+  grep -qxF 'CONFIG_EXTRA_FIRMWARE="amd-ucode/microcode_amd_fam19h.bin"' .config \
+    || fail "內嵌 microcode 設定遺失（CONFIG_EXTRA_FIRMWARE）"
+  grep -qxF 'CONFIG_MICROCODE=y' .config || fail "CONFIG_MICROCODE 未啟用"
+fi
 
 log "編譯核心（$MK_ARGS + LTO=$LTO + KCFLAGS=-O3｜先 vmlinux 再 modules 再 bzImage，避免連結時還並行編譯）"
 mk -j"$JOBS" KCFLAGS=-O3 vmlinux
@@ -526,6 +568,7 @@ fi
 KCOMMIT=$(git -C "$KSRC" rev-parse --short=7 HEAD 2>/dev/null || true)
 APK_VER=$(python3 "$META/ci/apk-version.py" "$KREL" "$KV" "${APK_REV:-1}" "$KCOMMIT")
 echo "apk_version=$APK_VER"
-printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nKCOMMIT=%s\nLTO=%s\n' \
-  "$KREL" "$KV" "$APK_VER" "$KCOMMIT" "$LTO" > "$STAGE/info.txt"
+printf 'KERNEL_RELEASE=%s\nKERNEL_VERSION=%s\nAPK_VERSION=%s\nKCOMMIT=%s\nLTO=%s\nROOTFS_SHA=%s\nUCODE_SHA=%s\n' \
+  "$KREL" "$KV" "$APK_VER" "$KCOMMIT" "$LTO" \
+  "${ROOTFS_SHA:-none}" "${UCODE_SHA:-none}" > "$STAGE/info.txt"
 log "建置完成：$KREL／apk $APK_VER"
