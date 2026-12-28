@@ -1,0 +1,171 @@
+#!/bin/sh
+# 建置精簡 ZBM（ZFSBootMenu）UEFI bundle，全部核心皆走 Wyrm＋GCC＋Clang＋LLVM＋LLD＋LTO。
+#
+# 用法：build-zbm.sh <meta-dir> <kernel-src> <zfs-src> <zbm-src> <out-efi>
+#   meta-dir   ：本倉檢出（ci/、config/）
+#   kernel-src ：7.4 zen1th 快照（與系統核心同一份，套用相同 GCC LTO 補丁）
+#   zfs-src    ：OpenZFS master（尚未 copy-builtin）
+#   zbm-src    ：Capricornus007/zfsbootmenu xiaoxin-single 分支
+#   out-efi    ：輸出 ZFSBootMenu-slim.EFI
+#
+# 與系統核心的差異：ZBM 只用 host-only 驅動，關閉音效／GPU／USB 網路／BPF／debug，
+# 不內嵌系統 dracut rootfs；ZBM initramfs 以 mkinitcpio miser + busybox 精簡，
+# 由 generate-zbm 打成單一 .EFI（.linux + .initrd + .cmdline + EFI stub）。
+set -eu
+
+META=${1:?meta-dir}
+KSRC=${2:?kernel-src}
+ZFSRC=${3:?zfs-src}
+ZBMSRC=${4:?zbm-src}
+OUT=${5:?out-efi}
+JOBS=${JOBS:-4}
+WYRM_CC=${WYRM_CC:-wyrm-cc}
+LLVM=${LLVM:-/opt/llvm24-dist/bin/}
+LOCALVERSION=${ZEN1TH_LOCALVERSION:--zen1th}
+
+log() { echo "=== [$(date -u +%H:%M:%S)] $* ==="; }
+fail() { echo "ERROR: $*" >&2; exit 1; }
+mk() { make LLVM="$LLVM" CC="$WYRM_CC" "$@"; }
+
+# ---- 1. 核心樹：與系統核心同版本、同 Wyrm 工具鏈，僅 Kconfig 大幅精簡 ----
+cd "$KSRC"
+log "ZBM 核心：zen1th 快照 $(git rev-parse HEAD)"
+echo "${LOCALVERSION}-zbm" > localversion.20-pkgname
+
+GLP="$META/ci/gcc-lto-7.4.patch"
+[ -s "$GLP" ] || fail "找不到 GCC LTO 補丁：$GLP"
+if patch -Np1 -R --dry-run -s < "$GLP" >/dev/null 2>&1; then
+  echo "GCC LTO 補丁已套用"
+else
+  patch -Np1 < "$GLP" || fail "GCC LTO 補丁套用失敗"
+fi
+
+# 與 build-apk.sh 相同的 Kconfig 可設定性修正（GPIOLIB_LEGACY／SOF probes 等），
+# 這裡全程不用音效與 SOF，仍先移除 select 避免 olddefconfig 拉進不需要的依賴。
+python3 - "$KSRC/sound/soc/sof/amd/Kconfig" "$KSRC/sound/soc/sof/amd/Makefile" <<'PY'
+import pathlib, sys
+k, m = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+s = k.read_text()
+if "\tselect SND_SOC_SOF_ACP_PROBES\n" in s:
+    k.write_text(s.replace("\tselect SND_SOC_SOF_ACP_PROBES\n", "", 1))
+s = m.read_text()
+if "acp-common.o" in s and "acp-probes.o" not in s:
+    s = s.replace("snd-sof-amd-acp-objs := acp-common.o",
+                  "snd-sof-amd-acp-objs := acp-common.o acp-probes.o", 1)
+    m.write_text(s)
+PY
+
+log "ZBM 核心：tinyconfig + 必要 host-only 驅動 + Wyrm/LTO/ZFS"
+mk tinyconfig
+scripts/config -e 64BIT -e SMP -e X86_64 -e PCI -e PCI_MSI -e ACPI \
+  -e ACPI_EFI -e ACPI_TABLE_UPGRADE -e EFI -e EFI_STUB -e EFI_EARLYCON \
+  -e BLK_DEV_INITRD -e RD_ZSTD -e RD_GZIP -e INITRAMFS_COMPRESSION_ZSTD \
+  -e MICROCODE -e EXPERT \
+  -e BLOCK -e BLK_DEV -e BLK_DEV_NVME -e NVME_CORE -e PARTITION_ADVANCED -e EFI_PARTITION \
+  -e USB -e USB_XHCI_HCD -e USB_STORAGE -e USB_HID \
+  -e INPUT -e INPUT_KEYBOARD -e KEYBOARD_ATKBD -e HID -e HID_GENERIC -e HID_USB \
+  -e VT -e VT_CONSOLE -e FONT -e FONT_8x16 -e FB -e FB_EFI -e FB_SIMPLE \
+  -e FRAMEBUFFER_CONSOLE -e UNIX -e PROC_FS -e SYSFS -e TMPFS -e DEVTMPFS \
+  -e BINFMT_ELF -e MULTIUSER -e FILESYSTEM -e KEXEC -e BLK_DEV_BSG \
+  -e CRC32 -e CRC64 -e ZLIB_DEFLATE -e ZLIB_INFLATE \
+  -e CRYPTO -e CRYPTO_SHA256 -e CRYPTO_SHA512 -e CRYPTO_AES -e CRYPTO_AES_X86_64 \
+  -e CRYPTO_GCM -e CRYPTO_CCM -e CRYPTO_BLAKE3 \
+  -d DEBUG_INFO -d DEBUG_INFO_BTF -d BPF -d BPF_SYSCALL -d SOUND -d DRM \
+  -d MEDIA_SUPPORT -d WLAN -d BT -d INET -d IPV6 -d NETFILTER
+scripts/config -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST \
+  -d LTO_NONE -e LTO_GCC -d DEBUG_INFO_BTF_MODULES
+scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
+
+# 內嵌 AMD fam19h microcode（與系統核心同一份，sha256 鎖定）
+UCODE_SHA=125fd67aa83e31e959a818906bc6581e0e3b9bc3fa348e175052cecacb495f2d
+FW_DIR=/tmp/zbm-firmware
+rm -rf "$FW_DIR" /tmp/microcode_amd_fam19h.bin
+curl -fsSL --retry 3 --max-time 300 -o /tmp/microcode_amd_fam19h.bin \
+  "https://github.com/Capricornus007/repo/releases/download/current-apk-repo/microcode_amd_fam19h.bin" \
+  || fail "下載 microcode 失敗"
+printf '%s  /tmp/microcode_amd_fam19h.bin\n' "$UCODE_SHA" | sha256sum -c - \
+  || fail "microcode sha256 不符"
+mkdir -p "$FW_DIR/amd-ucode"
+cp /tmp/microcode_amd_fam19h.bin "$FW_DIR/amd-ucode/microcode_amd_fam19h.bin"
+scripts/config --set-str EXTRA_FIRMWARE "amd-ucode/microcode_amd_fam19h.bin"
+scripts/config --set-str EXTRA_FIRMWARE_DIR "$FW_DIR"
+mk olddefconfig
+
+KREL=$(mk -s kernelrelease)
+log "ZBM 核心版本：$KREL（CC=$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .config)）"
+grep -qx 'CONFIG_CC_IS_GCC=y' .config || fail "ZBM 核心非 GCC 前端"
+grep -qx 'CONFIG_LD_IS_LLD=y' .config || fail "ZBM 核心非 LLD"
+grep -qx 'CONFIG_LTO_GCC=y' .config || fail "ZBM 核心非 LTO_GCC"
+grep -qx 'CONFIG_ZFS=y' .config || fail "ZBM 核心未內建 ZFS"
+grep -qx 'CONFIG_KEXEC=y' .config || fail "ZBM 核心未開 KEXEC"
+
+# OpenZFS 內建（copy-builtin）
+cd "$ZFSRC"
+for p in "$META"/ci/zfs/*.patch; do
+  if patch -Np1 -R --dry-run -s < "$p" >/dev/null 2>&1; then
+    echo "ZFS 補丁已套用：$(basename "$p")"
+  else
+    patch -Np1 < "$p" || fail "ZFS 補丁套用失敗：$p"
+  fi
+done
+sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
+./autogen.sh
+(cd "$KSRC" && mk -j"$JOBS" modules_prepare)
+if ! env KERNEL_LLVM="$LLVM" KERNEL_CC="$WYRM_CC" ./configure \
+  --with-config=kernel --with-linux="$KSRC" --with-linux-obj="$KSRC" \
+  --enable-linux-builtin --prefix=/usr --sysconfdir=/etc --localstatedir=/var; then
+  tail -n 80 config.log >&2
+  fail "OpenZFS configure 失敗"
+fi
+./copy-builtin "$KSRC"
+
+cd "$KSRC"
+scripts/config -e ZFS -d ZFS_DEBUG -d ZFS_INJECT_POINTS
+mk olddefconfig
+grep -qx 'CONFIG_ZFS=y' .config || fail "copy-builtin 後 ZFS 未啟用"
+log "編譯 ZBM 核心（$JOBS jobs，無模組）"
+mk -j"$JOBS" KCFLAGS=-O3 bzImage
+[ -s arch/x86/boot/bzImage ] || fail "ZBM bzImage 未產生"
+log "ZBM bzImage 大小：$(stat -c %s arch/x86/boot/bzImage) B"
+ZBM_BZIMAGE="$KSRC/arch/x86/boot/bzImage"
+
+# ---- 2. 安裝 ZBM 使用者態與 mkinitcpio 零件 ----
+cd "$ZBMSRC"
+log "安裝 ZBM 執行環境（ $(git rev-parse --short=7 HEAD) ）"
+# mkinitcpio 與 busybox／fzf／kexec-tools／systemd stub 由 workflow 預裝；
+# make install 直接裝到 /usr/lib/initcpio、/usr/share/zfsbootmenu、/etc/zfsbootmenu。
+make install PREFIX=/usr || fail "ZBM make install 失敗"
+
+cat > /etc/mkinitcpio.conf <<'EOF'
+MODULES=()
+BINARIES=()
+FILES=()
+HOOKS=(base udev zfsbootmenu)
+COMPRESSION="zstd"
+COMPRESSION_OPTIONS=(-19)
+EOF
+# 告知 ZBM 接受無外部 initramfs 的單一內核檔（寫進 /etc/zfsbootmenu.conf）
+echo 'zfsbootmenu_allow_no_initramfs=1' > /etc/zfsbootmenu/dracut.conf.d/zbm-single.conf
+export zfsbootmenu_allow_no_initramfs=1
+export zfsbootmenu_miser=yes
+
+log "產出精簡 ZBM initramfs（mkinitcpio miser + busybox，ZFS 已內建無模組）"
+KERNELVERSION="$KREL" mkinitcpio -g /tmp/zbm-initramfs.img -k "$ZBM_BZIMAGE" \
+  || fail "mkinitcpio 失敗"
+stat -c 'ZBM initramfs：%s B' /tmp/zbm-initramfs.img
+
+# ---- 3. 包成單一 UEFI bundle ----
+STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
+[ -s "$STUB" ] || fail "找不到 EFI stub：$STUB"
+[ -r /etc/os-release ] || cp /usr/lib/os-release /etc/os-release
+printf '%s' 'zbm.show quiet loglevel=4' > /tmp/zbm-cmdline.txt
+log "組裝 UEFI bundle"
+objcopy \
+  --add-section .osrel=/etc/os-release --change-section-vma .osrel=0x20000 \
+  --add-section .cmdline=/tmp/zbm-cmdline.txt --change-section-vma .cmdline=0x30000 \
+  --add-section .linux="$ZBM_BZIMAGE" --change-section-vma .linux=0x40000 \
+  --add-section .initrd=/tmp/zbm-initramfs.img --change-section-vma .initrd=0x3000000 \
+  "$STUB" "$OUT" || fail "objcopy 組裝 EFI 失敗"
+stat -c 'ZBM EFI：%s B' "$OUT"
+[ "$(stat -c %s "$OUT")" -lt 52428800 ] || fail "ZBM EFI 超過 50 MB"
+log "完成：$OUT"
