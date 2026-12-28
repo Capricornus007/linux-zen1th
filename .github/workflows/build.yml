@@ -107,7 +107,8 @@ jobs:
           swapon --show || true
           df -h / /mnt /__w 2>/dev/null || df -h || true
           cur_kb=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)
-          target_kb=$((32*1024*1024))
+          # 內嵌 rootfs 後 bzImage 變大，Wyrm LTO 峰值更高（run 52193364324 失聯）；提高到 48G。
+          target_kb=$((48*1024*1024))
           echo "SwapTotal=${cur_kb} kB / target=${target_kb} kB"
           if [ "$cur_kb" -ge "$target_kb" ]; then
             echo "swap 已足夠，不另外建立"

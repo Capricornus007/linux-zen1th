@@ -21,7 +21,9 @@ LTO=${ZEN1TH_LTO:-full}
 # 仍在高並行時失聯且日誌遺失（run 51964098477／52008077554）。
 # 限縮 wyrm 模式編譯與模組連結並行度換取穩定（full/gcc 模式不變）。
 if [ "$LTO" = wyrm ]; then
-  [ "$JOBS" -gt 4 ] && JOBS=4
+  # 內嵌 rootfs 後 vmlinux 更大；run 52193364324 在 -j4 下 runner 失聯且日誌遺失，
+  # 再降一階到 -j3 換取 LTO 連結時的記憶體餘量。
+  [ "$JOBS" -gt 3 ] && JOBS=3
 fi
 # LLVM=1 使用系統 clang；也可指定工具鏈前綴（例如 /opt/llvm24-dist/bin/）以固定用 clang 24。
 LLVM=${LLVM:-1}
