@@ -179,17 +179,26 @@ KERNELVERSION="$KREL" mkinitcpio -g /tmp/zbm-initramfs.img -k "$ZBM_BZIMAGE" \
 stat -c 'ZBM initramfs：%s B' /tmp/zbm-initramfs.img
 rm -rf /tmp/zbm-rootfs-check
 mkdir -p /tmp/zbm-rootfs-check
-# mkinitcpio 依版本可能產出未壓縮 newc cpio、或外層 cpio 包 zstd 內層；
-# 兩種都嘗試，最後以 /init 與必要工具存在與否判定。
+# mkinitcpio 依版本/設定可能產出 cpio、gzip/xz/zstd 資料流，或外層 cpio 包壓縮內層；
+# 逐一嘗試直到解出 /init，並印出實際命中的格式。
 extract_ok=0
-if (cd /tmp/zbm-rootfs-check && cpio -idm --quiet < /tmp/zbm-initramfs.img) 2>/dev/null \
-   && [ -x /tmp/zbm-rootfs-check/init ]; then
-  extract_ok=1
-elif (cd /tmp/zbm-rootfs-check && zstd -dc /tmp/zbm-initramfs.img | cpio -idm --quiet) 2>/dev/null \
-   && [ -x /tmp/zbm-rootfs-check/init ]; then
-  extract_ok=1
-fi
-[ "$extract_ok" -eq 1 ] || fail "解開 ZBM initramfs 失敗"
+for dec in cat gzip zstd xz; do
+  rm -rf /tmp/zbm-rootfs-check
+  mkdir -p /tmp/zbm-rootfs-check
+  case "$dec" in
+    cat)  (cd /tmp/zbm-rootfs-check && cpio -idm --quiet < /tmp/zbm-initramfs.img) 2>/dev/null ;;
+    *)    (cd /tmp/zbm-rootfs-check && "$dec" -dc /tmp/zbm-initramfs.img 2>/dev/null | cpio -idm --quiet) 2>/dev/null ;;
+  esac
+  if [ -x /tmp/zbm-rootfs-check/init ]; then
+    log "ZBM initramfs 格式：$dec + cpio"
+    extract_ok=1
+    break
+  fi
+done
+[ "$extract_ok" -eq 1 ] || {
+  od -An -tx1 -N16 /tmp/zbm-initramfs.img
+  fail "解開 ZBM initramfs 失敗"
+}
 [ -x /tmp/zbm-rootfs-check/init ] || fail "ZBM initramfs 缺 /init"
 for f in zfs zpool zdb mount.zfs; do
   [ -x "/tmp/zbm-rootfs-check/usr/bin/$f" ] || fail "ZBM initramfs 缺 /usr/bin/$f"
