@@ -109,7 +109,9 @@ for p in "$META"/ci/zfs/*.patch; do
 done
 sed -i 's/^Linux-Maximum:.*/Linux-Maximum: 7.4/' META
 ./autogen.sh
-(cd "$KSRC" && mk -j"$JOBS" modules_prepare)
+# tinyconfig 沒開 CONFIG_MODULES，Makefile 的 modules_prepare 目標不存在（make 會靜默略過），
+# 故用永遠存在的 prepare 產生 include/generated/utsrelease.h 供 OpenZFS configure 讀取。
+(cd "$KSRC" && mk -j"$JOBS" prepare)
 if ! env KERNEL_LLVM="$LLVM" KERNEL_CC="$WYRM_CC" ./configure \
   --with-config=kernel --with-linux="$KSRC" --with-linux-obj="$KSRC" \
   --enable-linux-builtin --prefix=/usr --sysconfdir=/etc --localstatedir=/var; then
