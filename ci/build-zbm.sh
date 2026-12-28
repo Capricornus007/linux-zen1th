@@ -179,23 +179,10 @@ KERNELVERSION="$KREL" mkinitcpio -g /tmp/zbm-initramfs.img -k "$ZBM_BZIMAGE" \
 stat -c 'ZBM initramfs：%s B' /tmp/zbm-initramfs.img
 rm -rf /tmp/zbm-rootfs-check
 mkdir -p /tmp/zbm-rootfs-check
-# mkinitcpio 依版本/設定可能產出 cpio、gzip/xz/zstd 資料流，或外層 cpio 包壓縮內層；
-# 逐一嘗試直到解出 /init，並印出實際命中的格式。
-extract_ok=0
-for dec in cat gzip zstd xz; do
-  rm -rf /tmp/zbm-rootfs-check
-  mkdir -p /tmp/zbm-rootfs-check
-  case "$dec" in
-    cat)  (cd /tmp/zbm-rootfs-check && cpio -idm --quiet < /tmp/zbm-initramfs.img) 2>/dev/null || : ;;
-    *)    (cd /tmp/zbm-rootfs-check && "$dec" -dc /tmp/zbm-initramfs.img 2>/dev/null | cpio -idm --quiet) 2>/dev/null || : ;;
-  esac
-  if [ -x /tmp/zbm-rootfs-check/init ]; then
-    log "ZBM initramfs 格式：$dec + cpio"
-    extract_ok=1
-    break
-  fi
-done
-[ "$extract_ok" -eq 1 ] || {
+# mkinitcpio 產出的是「串接資料流」：可能多段 newc cpio，段與段之間夾 zstd/gzip/xz
+# 壓縮的 cpio（核心 init/initramfs.c 就是這樣逐段解析）。用 unpack-initramfs.py
+# 照核心順序解，不再用單一解壓器猜格式（run 52221483054 的教訓）。
+python3 "$META/ci/unpack-initramfs.py" /tmp/zbm-initramfs.img /tmp/zbm-rootfs-check || {
   od -An -tx1 -N16 /tmp/zbm-initramfs.img
   fail "解開 ZBM initramfs 失敗"
 }
