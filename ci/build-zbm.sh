@@ -67,7 +67,7 @@ scripts/config -e 64BIT -e SMP -e X86_64 -e PCI -e PCI_MSI -e ACPI \
   -e VT -e VT_CONSOLE -e FONT -e FONT_8x16 -e FB -e FB_EFI -e FB_SIMPLE \
   -e FRAMEBUFFER_CONSOLE -e UNIX -e PROC_FS -e SYSFS -e TMPFS -e DEVTMPFS \
   -e BINFMT_ELF -e MULTIUSER -e FILESYSTEM -e KEXEC -e BLK_DEV_BSG \
-  -e CRC32 -e CRC64 -e ZLIB_DEFLATE -e ZLIB_INFLATE \
+  -e FW_LOADER -e CRC32 -e CRC64 -e ZLIB_DEFLATE -e ZLIB_INFLATE \
   -e CRYPTO -e CRYPTO_SHA256 -e CRYPTO_SHA512 -e CRYPTO_AES -e CRYPTO_AES_X86_64 \
   -e CRYPTO_GCM -e CRYPTO_CCM -e CRYPTO_BLAKE3 \
   -d DEBUG_INFO -d DEBUG_INFO_BTF -d BPF -d BPF_SYSCALL -d SOUND -d DRM \
@@ -96,10 +96,9 @@ log "ZBM 核心版本：$KREL（CC=$(sed -n 's/^CONFIG_CC_VERSION_TEXT=//p' .con
 grep -qx 'CONFIG_CC_IS_GCC=y' .config || fail "ZBM 核心非 GCC 前端"
 grep -qx 'CONFIG_LD_IS_LLD=y' .config || fail "ZBM 核心非 LLD"
 grep -qx 'CONFIG_LTO_GCC=y' .config || fail "ZBM 核心非 LTO_GCC"
-grep -qx 'CONFIG_ZFS=y' .config || fail "ZBM 核心未內建 ZFS"
 grep -qx 'CONFIG_KEXEC=y' .config || fail "ZBM 核心未開 KEXEC"
 
-# OpenZFS 內建（copy-builtin）
+# OpenZFS 內建（copy-builtin 才會把 CONFIG_ZFS=y 寫進 .config）
 cd "$ZFSRC"
 for p in "$META"/ci/zfs/*.patch; do
   if patch -Np1 -R --dry-run -s < "$p" >/dev/null 2>&1; then
