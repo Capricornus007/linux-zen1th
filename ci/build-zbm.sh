@@ -147,9 +147,24 @@ COMPRESSION="zstd"
 COMPRESSION_OPTIONS=(-19)
 EOF
 # 告知 ZBM 接受無外部 initramfs 的單一內核檔（寫進 /etc/zfsbootmenu.conf）
-echo 'zfsbootmenu_allow_no_initramfs=1' > /etc/zfsbootmenu/dracut.conf.d/zbm-single.conf
+cat > /etc/zfsbootmenu/dracut.conf.d/zbm-single.conf <<'EOF'
+zfsbootmenu_allow_no_initramfs=1
+zfsbootmenu_allow_no_modules=1
+EOF
 export zfsbootmenu_allow_no_initramfs=1
+export zfsbootmenu_allow_no_modules=1
 export zfsbootmenu_miser=yes
+
+# Arch 官方 repo 沒有 zfs-utils（在 AUR）；直接取 xiaoxin 上已驗證的 OpenZFS 2.4.99
+# 靜態 zfs/zpool/zdb/mount.zfs（848 KiB，sha256 鎖定）解到 /usr/bin。
+ZUSER_SHA=be401a69758449c0adeacf8c07c0791f2ca729255e4d2b3c16a6197038be372f
+curl -fsSL --retry 3 --max-time 300 -o /tmp/zfs-userspace-static.tar.zst \
+  "https://github.com/Capricornus007/repo/releases/download/current-apk-repo/zfs-userspace-static.tar.zst" \
+  || fail "下載 zfs userspace 失敗"
+printf '%s  /tmp/zfs-userspace-static.tar.zst\n' "$ZUSER_SHA" | sha256sum -c - \
+  || fail "zfs userspace sha256 不符"
+tar --zstd -xf /tmp/zfs-userspace-static.tar.zst -C /usr/bin
+for b in zfs zpool zdb mount.zfs; do [ -x "/usr/bin/$b" ] || fail "缺 /usr/bin/$b"; done
 
 log "產出精簡 ZBM initramfs（mkinitcpio miser + busybox，ZFS 已內建無模組）"
 # mkinitcpio 要求 /lib/modules/$KERNELVERSION 存在；ZBM 核心無可載入模組，給空目錄與空 modules.dep。
