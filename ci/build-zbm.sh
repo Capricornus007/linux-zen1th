@@ -171,9 +171,30 @@ log "產出精簡 ZBM initramfs（mkinitcpio miser + busybox，ZFS 已內建無�
 # mkinitcpio 要求 /lib/modules/$KERNELVERSION 存在；ZBM 核心無可載入模組，給空目錄與空 modules.dep。
 mkdir -p "/lib/modules/$KREL"
 : > "/lib/modules/$KREL/modules.dep"
+# mkinitcpio 可能因 _builderrors（ldd 探測到 not found）回非零但仍產出 initramfs；
+# 不直接以回傳碼判定，改為解開 initramfs 逐檔 ldd 驗證，精確揪出缺失動態庫。
 KERNELVERSION="$KREL" mkinitcpio -g /tmp/zbm-initramfs.img -k "$ZBM_BZIMAGE" \
-  || fail "mkinitcpio 失敗"
+  || echo "WARNING: mkinitcpio 回非零，繼續檢查 initramfs 完整性"
+[ -s /tmp/zbm-initramfs.img ] || fail "mkinitcpio 未產出 initramfs"
 stat -c 'ZBM initramfs：%s B' /tmp/zbm-initramfs.img
+rm -rf /tmp/zbm-rootfs-check
+mkdir -p /tmp/zbm-rootfs-check
+(cd /tmp/zbm-rootfs-check && zstd -dc /tmp/zbm-initramfs.img | cpio -idm --quiet) \
+  || fail "解開 ZBM initramfs 失敗"
+[ -x /tmp/zbm-rootfs-check/init ] || fail "ZBM initramfs 缺 /init"
+for f in zfs zpool zdb mount.zfs; do
+  [ -x "/tmp/zbm-rootfs-check/usr/bin/$f" ] || fail "ZBM initramfs 缺 /usr/bin/$f"
+done
+missing=0
+for f in $(find /tmp/zbm-rootfs-check -type f); do
+  if lddout="$(ldd "$f" 2>/dev/null)"; then
+    if echo "$lddout" | grep -q 'not found'; then
+      echo "缺失動態庫：$f"; echo "$lddout" | grep 'not found'; missing=1
+    fi
+  fi
+done
+[ "$missing" -eq 0 ] || fail "ZBM initramfs 內有缺失動態庫"
+log "ZBM initramfs 完整性與動態庫檢查通過"
 
 # ---- 3. 包成單一 UEFI bundle ----
 STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
