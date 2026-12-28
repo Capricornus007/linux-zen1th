@@ -186,8 +186,8 @@ for dec in cat gzip zstd xz; do
   rm -rf /tmp/zbm-rootfs-check
   mkdir -p /tmp/zbm-rootfs-check
   case "$dec" in
-    cat)  (cd /tmp/zbm-rootfs-check && cpio -idm --quiet < /tmp/zbm-initramfs.img) 2>/dev/null ;;
-    *)    (cd /tmp/zbm-rootfs-check && "$dec" -dc /tmp/zbm-initramfs.img 2>/dev/null | cpio -idm --quiet) 2>/dev/null ;;
+    cat)  (cd /tmp/zbm-rootfs-check && cpio -idm --quiet < /tmp/zbm-initramfs.img) 2>/dev/null || : ;;
+    *)    (cd /tmp/zbm-rootfs-check && "$dec" -dc /tmp/zbm-initramfs.img 2>/dev/null | cpio -idm --quiet) 2>/dev/null || : ;;
   esac
   if [ -x /tmp/zbm-rootfs-check/init ]; then
     log "ZBM initramfs 格式：$dec + cpio"
