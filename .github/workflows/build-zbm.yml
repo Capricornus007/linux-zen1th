@@ -131,9 +131,15 @@ jobs:
             /home/builder-out/ZFSBootMenu-slim.EFI
           ls -lh /home/builder-out/ZFSBootMenu-slim.EFI
           sha256sum /home/builder-out/ZFSBootMenu-slim.EFI
-      - name: 上傳 ZBM-slim.EFI 到 current-apk-repo
+      - name: 上傳 ZBM-slim.EFI 到本倉 release zbm-slim
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           set -euo pipefail
-          gh release upload current-apk-repo /home/builder-out/ZFSBootMenu-slim.EFI \
-            --repo Capricornus007/repo --clobber
+          # GITHUB_TOKEN 只對本倉有效；跨倉上傳 Capricornus007/repo 會 403
+          # （run 52227162134: Resource not accessible by integration）。
+          # 先放本倉 release，再由維護者端同步到 current-apk-repo。
+          gh release view zbm-slim --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create zbm-slim --repo "$GITHUB_REPOSITORY" --title zbm-slim \
+              --notes "精簡 ZFSBootMenu EFI（單一內核檔、ZFS 內建）。由 build-zbm.yml 產出。"
+          gh release upload zbm-slim /home/builder-out/ZFSBootMenu-slim.EFI \
+            --repo "$GITHUB_REPOSITORY" --clobber
