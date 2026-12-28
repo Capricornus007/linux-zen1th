@@ -59,7 +59,7 @@ log "ZBM 核心：tinyconfig + 必要 host-only 驅動 + Wyrm/LTO/ZFS"
 mk tinyconfig
 scripts/config -e 64BIT -e SMP -e X86_64 -e PCI -e PCI_MSI -e ACPI \
   -e ACPI_EFI -e ACPI_TABLE_UPGRADE -e EFI -e EFI_STUB -e EFI_EARLYCON \
-  -e BLK_DEV_INITRD -e RD_ZSTD -e RD_GZIP -e INITRAMFS_COMPRESSION_ZSTD \
+  -e BLK_DEV_INITRD -e RD_XZ -e RD_ZSTD -e RD_GZIP -e INITRAMFS_COMPRESSION_XZ \
   -e MICROCODE -e EXPERT \
   -e BLOCK -e BLK_DEV -e BLK_DEV_NVME -e NVME_CORE -e PARTITION_ADVANCED -e EFI_PARTITION \
   -e USB -e USB_XHCI_HCD -e USB_STORAGE -e USB_HID \
@@ -75,6 +75,8 @@ scripts/config -e 64BIT -e SMP -e X86_64 -e PCI -e PCI_MSI -e ACPI \
   -d MEDIA_SUPPORT -d WLAN -d BT -d INET -d IPV6 -d NETFILTER
 scripts/config -d LTO_CLANG_FULL -d LTO_CLANG_THIN -d LTO_CLANG_THIN_DIST \
   -d LTO_NONE -e LTO_GCC -d DEBUG_INFO_BTF_MODULES
+# 2026-12-28：本體從預設的 gzip 改 xz，和系統核心一致（開機端解壓支援已內建）。
+scripts/config -e KERNEL_XZ -d KERNEL_GZIP
 scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
 
 # 內嵌 AMD fam19h microcode（與系統核心同一份，sha256 鎖定）
@@ -143,8 +145,8 @@ MODULES=()
 BINARIES=()
 FILES=()
 HOOKS=(base udev zfsbootmenu)
-COMPRESSION="zstd"
-COMPRESSION_OPTIONS=(-19)
+COMPRESSION="xz"
+COMPRESSION_OPTIONS=(-9)
 EOF
 # 告知 ZBM 接受無外部 initramfs 的單一內核檔（寫進 /etc/zfsbootmenu.conf）
 cat > /etc/zfsbootmenu/dracut.conf.d/zbm-single.conf <<'EOF'
@@ -205,7 +207,7 @@ log "ZBM initramfs 完整性與動態庫檢查通過"
 STUB=/usr/lib/systemd/boot/efi/linuxx64.efi.stub
 [ -s "$STUB" ] || fail "找不到 EFI stub：$STUB"
 [ -r /etc/os-release ] || cp /usr/lib/os-release /etc/os-release
-printf '%s' 'zbm.show quiet loglevel=4' > /tmp/zbm-cmdline.txt
+printf '%s' 'zbm.timeout=3 quiet loglevel=4' > /tmp/zbm-cmdline.txt
 log "組裝 UEFI bundle"
 objcopy \
   --add-section .osrel=/etc/os-release --change-section-vma .osrel=0x20000 \

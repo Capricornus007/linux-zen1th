@@ -19,7 +19,7 @@ jobs:
           set -euo pipefail
           echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > /etc/pacman.d/mirrorlist
           pacman -Syu --noconfirm --needed base-devel git bc flex bison openssl python perl rsync \
-            cpio zstd libtraceevent pahole github-cli clang lld llvm libtirpc curl tar gzip cmake ninja \
+            cpio zstd xz libtraceevent pahole github-cli clang lld llvm libtirpc curl tar gzip cmake ninja \
             mkinitcpio mkinitcpio-busybox busybox fzf kexec-tools systemd binutils
           mkdir -p /opt/apk /opt/apk/lib
           curl -fsSL --retry 3 --max-time 300 -o /tmp/apk-tools.tar.zst \
