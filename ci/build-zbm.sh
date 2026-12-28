@@ -152,6 +152,9 @@ export zfsbootmenu_allow_no_initramfs=1
 export zfsbootmenu_miser=yes
 
 log "產出精簡 ZBM initramfs（mkinitcpio miser + busybox，ZFS 已內建無模組）"
+# mkinitcpio 要求 /lib/modules/$KERNELVERSION 存在；ZBM 核心無可載入模組，給空目錄與空 modules.dep。
+mkdir -p "/lib/modules/$KREL"
+: > "/lib/modules/$KREL/modules.dep"
 KERNELVERSION="$KREL" mkinitcpio -g /tmp/zbm-initramfs.img -k "$ZBM_BZIMAGE" \
   || fail "mkinitcpio 失敗"
 stat -c 'ZBM initramfs：%s B' /tmp/zbm-initramfs.img
