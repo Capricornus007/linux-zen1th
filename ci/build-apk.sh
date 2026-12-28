@@ -364,7 +364,9 @@ if [ "$EMBED" = 1 ]; then
   scripts/config --set-str INITRAMFS_SOURCE "$ROOTFS_DIR"
   scripts/config --set-str EXTRA_FIRMWARE "amd-ucode/microcode_amd_fam19h.bin"
   scripts/config --set-str EXTRA_FIRMWARE_DIR "$FW_DIR"
-  scripts/config -e MICROCODE -e INITRAMFS_COMPRESSION_GZIP
+  # 2026-12-28 內嵌 rootfs 改用 zstd：同一份 44.9M rootfs，gzip -9 約 16.8M，
+  # zstd -19 約 12.9M，可讓單一 vmlinuz 再少約 4M。核心已內建 CONFIG_RD_ZSTD。
+  scripts/config -e MICROCODE -e INITRAMFS_COMPRESSION_ZSTD -d INITRAMFS_COMPRESSION_GZIP
 fi
 mk olddefconfig
 
