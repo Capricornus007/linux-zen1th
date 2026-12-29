@@ -32,6 +32,12 @@ cd "$KSRC"
 log "ZBM 核心：zen1th 快照 $(git rev-parse HEAD)"
 echo "${LOCALVERSION}-zbm" > localversion.20-pkgname
 
+# 與 build-apk.sh 同因：Wyrm 單一 TU 模式編壞 bzImage 解壓器（zstd corrupt／xz 卡死），
+# 只把開機前解壓器改用 clang 24 原生編譯，ZBM 核心本體仍 100% Wyrm 全套。
+if ! grep -q 'WYRM_NATIVE_DECOMPRESSOR' arch/x86/boot/compressed/Makefile; then
+  sed -i '1i override CC := clang # WYRM_NATIVE_DECOMPRESSOR' arch/x86/boot/compressed/Makefile
+fi
+
 GLP="$META/ci/gcc-lto-7.4.patch"
 [ -s "$GLP" ] || fail "找不到 GCC LTO 補丁：$GLP"
 if patch -Np1 -R --dry-run -s < "$GLP" >/dev/null 2>&1; then
