@@ -77,7 +77,7 @@ echo "${LOCALVERSION}" > localversion.20-pkgname
 # start_kernel（實錘：Dec 27 25.9M zstd、r2 33.9M xz、兩版 ZBM EFI；同一原始碼
 # 與 config 改用原生 GCC 16 或 clang 23 編解壓器即正常開機）。
 # 只把開機前解壓器改用 clang 24 原生編譯，核心本體仍 100% Wyrm＋GCC 17＋
-# LLVM 24＋FullLTO＋mold，六最不變。
+# LLVM 24＋FullLTO＋LLD，六最不變。
 if [ "$LTO" = wyrm ]; then
   log "bzImage 解壓器改用 clang 24 原生編譯（Wyrm 單一 TU IR 壞 zstd/xz 解壓器）"
   if ! grep -q 'WYRM_NATIVE_DECOMPRESSOR' arch/x86/boot/compressed/Makefile; then
