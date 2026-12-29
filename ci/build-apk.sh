@@ -358,13 +358,18 @@ if [ "$EMBED" = 1 ]; then
   chown -R 0:0 "$ROOTFS_DIR" "$FW_DIR"
   cp /tmp/microcode_amd_fam19h.bin "$FW_DIR/amd-ucode/microcode_amd_fam19h.bin"
   [ -x "$ROOTFS_DIR/init" ] || fail "內嵌 rootfs 缺 /init"
+  # 2026-12-28：hwdb.bin 是 udev 的硬體資料庫（11.4M 未壓縮），對「找到並掛起 ZFS root」
+  # 的 initramfs 沒有用途；移除後 xz 約少 1.5M（實測 11,708,532 → 10,179,776 B）。
+  rm -f "$ROOTFS_DIR/etc/udev/hwdb.bin"
   [ -s "$FW_DIR/amd-ucode/microcode_amd_fam19h.bin" ] || fail "內嵌 microcode 為空"
   # 路徑在首次 olddefconfig 前就固定，之後 ZFS copy-builtin 的 olddefconfig 不改動字串，
   # 第一次 vmlinux 編譯即把完整 rootfs 與 microcode 編入 bzImage。
   scripts/config --set-str INITRAMFS_SOURCE "$ROOTFS_DIR"
   scripts/config --set-str EXTRA_FIRMWARE "amd-ucode/microcode_amd_fam19h.bin"
   scripts/config --set-str EXTRA_FIRMWARE_DIR "$FW_DIR"
-  scripts/config -e MICROCODE -e INITRAMFS_COMPRESSION_GZIP
+  # 2026-12-28 內嵌 rootfs 改用 xz：同一份 44.9M rootfs，zstd -19 約 12.9M，
+  # xz -9 約 11.7M（再去掉 hwdb.bin 約 10.1M）。核心已內建 CONFIG_RD_XZ。
+  scripts/config -e MICROCODE -e INITRAMFS_COMPRESSION_XZ -d INITRAMFS_COMPRESSION_ZSTD -d INITRAMFS_COMPRESSION_GZIP
 fi
 mk olddefconfig
 
