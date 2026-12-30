@@ -296,6 +296,8 @@ struct qcom_pcie_ops {
   * @override_no_snoop: Override NO_SNOOP attribute in TLP to enable cache
   * snooping
   * @firmware_managed: Set if the Root Complex is firmware managed
+  * @disable_cgc: Disable clock-gating-control to work around erratum
+  * QCTDD11972446
   * @mask_int_all_3: Mask PARF_INT_ALL_3 events, which are unmasked by default
   * and are not handled by the driver
   */

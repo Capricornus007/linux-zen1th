@@ -314,7 +314,9 @@ struct ceph_osd_linger_request {
 	bool is_watch;                  /* watch or notify */
 
 	struct ceph_osd *osd;
-	struct list_head osd_reqs;	/* w/ r_private_item */
+	struct ceph_osd_request *reg_req;
+	struct ceph_osd_request *ping_req;
+	unsigned long ping_sent;
 	unsigned long watch_valid_thru;
 	struct list_head pending_lworks;
 
@@ -582,6 +584,7 @@ extern int ceph_osdc_wait_request(struct ceph_osd_client *osdc,
 extern void ceph_osdc_sync(struct ceph_osd_client *osdc);
 
 extern void ceph_osdc_flush_notifies(struct ceph_osd_client *osdc);
+extern void ceph_osdc_flush_completions(struct ceph_osd_client *osdc);
 void ceph_osdc_maybe_request_map(struct ceph_osd_client *osdc);
 
 int ceph_osdc_call(struct ceph_osd_client *osdc,

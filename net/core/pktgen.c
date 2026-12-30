@@ -1965,17 +1965,16 @@ static const struct proc_ops pktgen_thread_proc_ops = {
 static bool pktgen_name_in_use(const struct pktgen_net *pn, const char *ifname)
 {
 	struct pktgen_thread *t;
+	bool found = false;
 
 	list_for_each_entry(t, &pn->pktgen_threads, th_list) {
-		bool found;
-
 		if_lock(t);
 		found = pktgen_find_dev(t, ifname);
 		if_unlock(t);
 		if (found)
-			return true;
+			break;
 	}
-	return false;
+	return found;
 }
 
 /* mark every use of @dev for removal, on any thread */

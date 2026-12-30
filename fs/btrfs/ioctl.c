@@ -4179,9 +4179,10 @@ static int btrfs_ioctl_get_fslabel(struct btrfs_fs_info *fs_info,
 		btrfs_warn(fs_info,
 			   "label is too long, return the first %zu bytes",
 			   --len);
+		label[len] = 0;
 	}
 
-	ret = copy_to_user(arg, label, len);
+	ret = copy_to_user(arg, label, len + 1);
 
 	return ret ? -EFAULT : 0;
 }
@@ -5155,10 +5156,10 @@ static int btrfs_ioctl_subvol_sync(struct btrfs_fs_info *fs_info, void __user *a
 		return 0;
 	case BTRFS_SUBVOL_SYNC_PEEK_FIRST:
 		spin_lock(&fs_info->trans_lock);
-		/* Last in the list was deleted first. */
+		/* The list is in deletion order, the first one is cleaned first. */
 		if (!list_empty(&fs_info->dead_roots)) {
-			root = list_last_entry(&fs_info->dead_roots,
-					       struct btrfs_root, root_list);
+			root = list_first_entry(&fs_info->dead_roots,
+						struct btrfs_root, root_list);
 			args.subvolid = btrfs_root_id(root);
 		} else {
 			args.subvolid = 0;
@@ -5169,10 +5170,10 @@ static int btrfs_ioctl_subvol_sync(struct btrfs_fs_info *fs_info, void __user *a
 		return 0;
 	case BTRFS_SUBVOL_SYNC_PEEK_LAST:
 		spin_lock(&fs_info->trans_lock);
-		/* First in the list was deleted last. */
+		/* The list is in deletion order, the last one was deleted last. */
 		if (!list_empty(&fs_info->dead_roots)) {
-			root = list_first_entry(&fs_info->dead_roots,
-						struct btrfs_root, root_list);
+			root = list_last_entry(&fs_info->dead_roots,
+					       struct btrfs_root, root_list);
 			args.subvolid = btrfs_root_id(root);
 		} else {
 			args.subvolid = 0;
@@ -5208,19 +5209,22 @@ static int btrfs_ioctl_subvol_sync(struct btrfs_fs_info *fs_info, void __user *a
 		up_read(&fs_info->subvol_sem);
 
 		/* Subvolume does not exist. */
-		if (!root)
-			return -ENOENT;
-
-		/* Subvolume not deleted at all. */
-		if (refs > 0)
-			return -EEXIST;
-		/* We've waited and now the subvolume is gone. */
-		if (wait_for_deletion && refs == -1) {
-			/* Return the one we waited for as the last one. */
+		if (!root) {
+			if (!wait_for_deletion)
+				return -ENOENT;
+			/*
+			 * We've waited for the cleaner and the subvolume is
+			 * gone now.  Return the one we waited for as the last
+			 * one.
+			 */
 			if (copy_to_user(argp, &args, sizeof(args)))
 				return -EFAULT;
 			return 0;
 		}
+
+		/* Subvolume not deleted at all. */
+		if (refs > 0)
+			return -EEXIST;
 
 		/* Subvolume not found on the first try (deleted or never existed). */
 		if (refs == -1)

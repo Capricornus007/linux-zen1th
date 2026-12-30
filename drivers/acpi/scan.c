@@ -1836,7 +1836,7 @@ static bool acpi_device_enumeration_by_parent(struct acpi_device *device)
 		{ .id = "CLSA0101" },
 		{ .id = "CLSA0102" },
 		/* Non-conforming _HID for MAX98390 already released by Samsung */
-		{ .id = "MAX98390", },
+		{ .id = "MAX98390" },
 	/*
 	 * Some ACPI devs contain SerialBus resources even though they are not
 	 * attached to a serial bus at all.

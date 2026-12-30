@@ -24,6 +24,7 @@
 #ifndef _INTEL_DSI_H
 #define _INTEL_DSI_H
 
+#include <drm/drm_crtc.h>
 #include <drm/drm_mipi_dsi.h>
 
 #include "intel_display_types.h"

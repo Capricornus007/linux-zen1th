@@ -1241,19 +1241,16 @@ static vm_fault_t exfat_page_mkwrite(struct vm_fault *vmf)
 	loff_t fault_start = folio_pos(folio);
 	loff_t new_valid_size, gap_start;
 	vm_fault_t ret;
-	int error;
+	int err;
 
-	error = exfat_emergency_state(inode->i_sb);
-	if (unlikely(error))
-		return vmf_fs_error(error);
-
-	if (unlikely(exfat_forced_shutdown(inode->i_sb)))
-		return VM_FAULT_SIGBUS;
+	err = exfat_emergency_state(inode->i_sb);
+	if (unlikely(err))
+		return vmf_fs_error(err);
 
 	sb_start_pagefault(inode->i_sb);
-	error = file_update_time(vmf->vma->vm_file);
-	if (error) {
-		ret = vmf_fs_error(error);
+	err = file_update_time(vmf->vma->vm_file);
+	if (err) {
+		ret = vmf_fs_error(err);
 		goto out_pagefault;
 	}
 	filemap_invalidate_lock_shared(mapping);
@@ -1265,9 +1262,9 @@ static vm_fault_t exfat_page_mkwrite(struct vm_fault *vmf)
 
 	/* The faulting folio is already populated; initialize only its gap. */
 	gap_start = max(exfat_get_valid_size(ei), exfat_get_zeroed_size(ei));
-	error = exfat_prepare_range(inode, gap_start, fault_start, true);
-	if (error) {
-		ret = vmf_fs_error(error);
+	err = exfat_prepare_range(inode, gap_start, fault_start, true);
+	if (err) {
+		ret = vmf_fs_error(err);
 		goto out_unlock;
 	}
 

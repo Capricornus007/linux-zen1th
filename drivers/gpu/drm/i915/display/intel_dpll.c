@@ -20,6 +20,7 @@
 #include "intel_lt_phy.h"
 #include "intel_lvds.h"
 #include "intel_lvds_regs.h"
+#include "intel_panel.h"
 #include "intel_pps.h"
 #include "vlv_dpio_phy_regs.h"
 #include "vlv_sideband.h"
@@ -429,9 +430,6 @@ void i9xx_crtc_clock_get(struct intel_crtc_state *crtc_state)
 	struct dpll clock;
 	int port_clock;
 	int refclk = i9xx_pll_refclk(crtc_state);
-
-	if ((dpll & PLL_REF_INPUT_MASK) == PLLB_REF_INPUT_SPREADSPECTRUMIN)
-		crtc_state->ssc = true;
 
 	if ((dpll & DISPLAY_RATE_SELECT_FPA1) == 0)
 		fp = hw_state->fp0;
@@ -1061,7 +1059,8 @@ static u32 i9xx_dpll(const struct intel_crtc_state *crtc_state,
 
 	if (crtc_state->sdvo_tv_clock)
 		dpll |= PLL_REF_INPUT_TVCLKINBC;
-	else if (crtc_state->ssc)
+	else if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS) &&
+		 intel_panel_use_ssc(display))
 		dpll |= PLLB_REF_INPUT_SPREADSPECTRUMIN;
 	else
 		dpll |= PLL_REF_INPUT_DREFCLK;
@@ -1128,7 +1127,8 @@ static u32 i8xx_dpll(const struct intel_crtc_state *crtc_state,
 	    intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DVO))
 		dpll |= DPLL_DVO_2X_MODE;
 
-	if (crtc_state->ssc)
+	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS) &&
+	    intel_panel_use_ssc(display))
 		dpll |= PLLB_REF_INPUT_SPREADSPECTRUMIN;
 	else
 		dpll |= PLL_REF_INPUT_DREFCLK;
@@ -1198,7 +1198,7 @@ static int ilk_fb_cb_factor(const struct intel_crtc_state *crtc_state)
 	struct intel_display *display = to_intel_display(crtc_state);
 
 	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS) &&
-	    ((crtc_state->ssc && display->vbt.lvds_ssc_freq == 100000) ||
+	    ((intel_panel_use_ssc(display) && display->vbt.lvds_ssc_freq == 100000) ||
 	     (HAS_PCH_IBX(display) && intel_is_dual_link_lvds(display))))
 		return 25;
 
@@ -1287,7 +1287,8 @@ static u32 ilk_dpll(const struct intel_crtc_state *crtc_state,
 	}
 	WARN_ON(reduced_clock->p2 != clock->p2);
 
-	if (crtc_state->ssc)
+	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS) &&
+	    intel_panel_use_ssc(display))
 		dpll |= PLLB_REF_INPUT_SPREADSPECTRUMIN;
 	else
 		dpll |= PLL_REF_INPUT_DREFCLK;
@@ -1322,14 +1323,14 @@ static int ilk_crtc_compute_clock(struct intel_atomic_state *state,
 	if (!crtc_state->has_pch_encoder)
 		return 0;
 
-	if (crtc_state->ssc) {
-		refclk = display->vbt.lvds_ssc_freq;
-
-		drm_dbg_kms(display->drm,
-			    "using SSC reference clock of %d kHz\n", refclk);
-	}
-
 	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS)) {
+		if (intel_panel_use_ssc(display)) {
+			drm_dbg_kms(display->drm,
+				    "using SSC reference clock of %d kHz\n",
+				    display->vbt.lvds_ssc_freq);
+			refclk = display->vbt.lvds_ssc_freq;
+		}
+
 		if (intel_is_dual_link_lvds(display)) {
 			if (refclk == 100000)
 				limit = &ilk_limits_dual_lvds_100m;
@@ -1493,14 +1494,14 @@ static int g4x_crtc_compute_clock(struct intel_atomic_state *state,
 	const struct intel_limit *limit;
 	int refclk = 96000;
 
-	if (crtc_state->ssc) {
-		refclk = display->vbt.lvds_ssc_freq;
-
-		drm_dbg_kms(display->drm,
-			    "using SSC reference clock of %d kHz\n", refclk);
-	}
-
 	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS)) {
+		if (intel_panel_use_ssc(display)) {
+			refclk = display->vbt.lvds_ssc_freq;
+			drm_dbg_kms(display->drm,
+				    "using SSC reference clock of %d kHz\n",
+				    refclk);
+		}
+
 		if (intel_is_dual_link_lvds(display))
 			limit = &intel_limits_g4x_dual_channel_lvds;
 		else
@@ -1542,17 +1543,18 @@ static int pnv_crtc_compute_clock(struct intel_atomic_state *state,
 	const struct intel_limit *limit;
 	int refclk = 96000;
 
-	if (crtc_state->ssc) {
-		refclk = display->vbt.lvds_ssc_freq;
+	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS)) {
+		if (intel_panel_use_ssc(display)) {
+			refclk = display->vbt.lvds_ssc_freq;
+			drm_dbg_kms(display->drm,
+				    "using SSC reference clock of %d kHz\n",
+				    refclk);
+		}
 
-		drm_dbg_kms(display->drm,
-			    "using SSC reference clock of %d kHz\n", refclk);
-	}
-
-	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS))
 		limit = &pnv_limits_lvds;
-	else
+	} else {
 		limit = &pnv_limits_sdvo;
+	}
 
 	if (!crtc_state->clock_set &&
 	    !pnv_find_best_dpll(limit, crtc_state, crtc_state->port_clock,
@@ -1579,17 +1581,18 @@ static int i9xx_crtc_compute_clock(struct intel_atomic_state *state,
 	const struct intel_limit *limit;
 	int refclk = 96000;
 
-	if (crtc_state->ssc) {
-		refclk = display->vbt.lvds_ssc_freq;
+	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS)) {
+		if (intel_panel_use_ssc(display)) {
+			refclk = display->vbt.lvds_ssc_freq;
+			drm_dbg_kms(display->drm,
+				    "using SSC reference clock of %d kHz\n",
+				    refclk);
+		}
 
-		drm_dbg_kms(display->drm,
-			    "using SSC reference clock of %d kHz\n", refclk);
-	}
-
-	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS))
 		limit = &intel_limits_i9xx_lvds;
-	else
+	} else {
 		limit = &intel_limits_i9xx_sdvo;
+	}
 
 	if (!crtc_state->clock_set &&
 	    !i9xx_find_best_dpll(limit, crtc_state, crtc_state->port_clock,
@@ -1618,19 +1621,20 @@ static int i8xx_crtc_compute_clock(struct intel_atomic_state *state,
 	const struct intel_limit *limit;
 	int refclk = 48000;
 
-	if (crtc_state->ssc) {
-		refclk = display->vbt.lvds_ssc_freq;
+	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS)) {
+		if (intel_panel_use_ssc(display)) {
+			refclk = display->vbt.lvds_ssc_freq;
+			drm_dbg_kms(display->drm,
+				    "using SSC reference clock of %d kHz\n",
+				    refclk);
+		}
 
-		drm_dbg_kms(display->drm,
-			    "using SSC reference clock of %d kHz\n", refclk);
-	}
-
-	if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_LVDS))
 		limit = &intel_limits_i8xx_lvds;
-	else if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DVO))
+	} else if (intel_crtc_has_type(crtc_state, INTEL_OUTPUT_DVO)) {
 		limit = &intel_limits_i8xx_dvo;
-	else
+	} else {
 		limit = &intel_limits_i8xx_dac;
+	}
 
 	if (!crtc_state->clock_set &&
 	    !i9xx_find_best_dpll(limit, crtc_state, crtc_state->port_clock,

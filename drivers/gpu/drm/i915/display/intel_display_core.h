@@ -539,7 +539,7 @@ struct intel_display {
 		 * using intel_de_{read,write}(), but not those
 		 * done using intel_de_{read,write}_fw().
 		 */
-		raw_spinlock_t lock;
+		spinlock_t lock;
 
 		void __iomem *regs;
 		const struct intel_mmio_funcs *funcs;

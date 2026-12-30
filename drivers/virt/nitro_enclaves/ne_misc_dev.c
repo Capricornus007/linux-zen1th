@@ -4483,13 +4483,10 @@ static int ne_zero_span(void *arg, struct page *page, u64 off, u64 len)
 
 /*
  * How much of a run one span of the zeroing walk covers. clear_user_highpages()
- * does not reschedule, so under a cooperatively scheduled model a caller has to
- * keep a batch within PROCESS_PAGES_NON_PREEMPT_BATCH, which is a single page on
- * every architecture that does not supply its own clear_pages(). Under
- * PREEMPT_DYNAMIC the model comes from the command line, so this asks at run
- * time rather than testing a config symbol. Either way NE_ZERO_SPAN_PAGES stays
- * the upper bound, so a fatal signal is still noticed within a few megabytes of
- * clearing.
+ * does not reschedule, so under a cooperatively scheduled model clear a single
+ * page per span and let the walk reschedule between spans. Either way
+ * NE_ZERO_SPAN_PAGES stays the upper bound, so a fatal signal is still noticed
+ * within a few megabytes of clearing.
  */
 static unsigned long ne_zero_span_pages(void)
 {

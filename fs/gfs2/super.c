@@ -59,7 +59,7 @@ enum evict_behavior {
 void gfs2_jindex_free(struct gfs2_sbd *sdp)
 {
 	struct list_head list;
-	struct gfs2_jdesc *jd, *tmp;
+	struct gfs2_jdesc *jd;
 
 	spin_lock(&sdp->sd_jindex_spin);
 	list_add(&list, &sdp->sd_jindex_list);
@@ -71,7 +71,8 @@ void gfs2_jindex_free(struct gfs2_sbd *sdp)
 	sdp->sd_jdesc = NULL;
 	up_write(&sdp->sd_log_flush_lock);
 
-	list_for_each_entry_safe(jd, tmp, &list, jd_list) {
+	while (!list_empty(&list)) {
+		jd = list_first_entry(&list, struct gfs2_jdesc, jd_list);
 		BUG_ON(jd->jd_log_bio);
 		gfs2_free_journal_extents(jd);
 		list_del(&jd->jd_list);
@@ -332,7 +333,7 @@ struct lfcc {
 static int gfs2_lock_fs_check_clean(struct gfs2_sbd *sdp)
 {
 	struct gfs2_jdesc *jd;
-	struct lfcc *lfcc, *tmp;
+	struct lfcc *lfcc;
 	LIST_HEAD(list);
 	struct gfs2_log_header_host lh;
 	int error, error2;
@@ -389,7 +390,8 @@ relock_shared:
 	gfs2_assert_withdraw(sdp, !error2);
 
 out:
-	list_for_each_entry_safe(lfcc, tmp, &list, list) {
+	while (!list_empty(&list)) {
+		lfcc = list_first_entry(&list, struct lfcc, list);
 		list_del(&lfcc->list);
 		gfs2_glock_dq_uninit(&lfcc->gh);
 		kfree(lfcc);

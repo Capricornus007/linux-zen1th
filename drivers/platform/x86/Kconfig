@@ -116,8 +116,8 @@ config BITLAND_MIFS_WMI
 	depends on INPUT
 	depends on LEDS_CLASS
 	depends on POWER_SUPPLY
-	select PLATFORM_PROFILE
 	default REDMI_WMI if REDMI_WMI
+	select PLATFORM_PROFILE
 	select INPUT_SPARSEKMAP
 	help
 	  This is a driver for Bitland MiInterface based laptops.
@@ -134,7 +134,7 @@ config EMDOOR_INTEL_WMI
 	depends on ACPI_WMI
 	depends on HWMON
 	depends on INPUT
-	select ACPI_PLATFORM_PROFILE
+	select PLATFORM_PROFILE
 	select INPUT_SPARSEKMAP
 	help
 	  This is a pure-WMI driver for Emdoor Intel EWMI laptops implementing

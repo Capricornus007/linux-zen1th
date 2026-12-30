@@ -1757,6 +1757,7 @@ struct xe_vm *xe_vm_create(struct xe_device *xe, u32 flags, struct xe_file *xef)
 
 	vm->size = 1ull << xe->info.va_bits;
 	vm->flags = flags;
+	vm->tlb_inval_mask = xe_tlb_inval_gt_mask(xe);
 
 	if (xef)
 		vm->xef = xe_file_get(xef);
@@ -1788,6 +1789,7 @@ struct xe_vm *xe_vm_create(struct xe_device *xe, u32 flags, struct xe_file *xef)
 
 	ttm_lru_bulk_move_init(&vm->lru_bulk_move);
 
+	kref_init(&vm->refcount);
 	INIT_WORK(&vm->destroy_work, vm_destroy_work_func);
 
 	INIT_LIST_HEAD(&vm->preempt.exec_queues);
@@ -1971,7 +1973,7 @@ static void xe_vm_close(struct xe_vm *vm)
 
 	if (!((vm->flags & XE_VM_FLAG_MIGRATION))) {
 		struct xe_tile *tile;
-		struct xe_gt *gt;
+		unsigned int i;
 		u8 id;
 
 		/* Wait for pending binds */
@@ -1984,8 +1986,8 @@ static void xe_vm_close(struct xe_vm *vm)
 				if (vm->pt_root[id])
 					xe_pt_clear(xe, vm->pt_root[id]);
 
-			for_each_gt(gt, xe, id)
-				xe_tlb_inval_vm(&gt->tlb_inval, vm);
+			for_each_vm_tlb_inval(vm, i)
+				xe_tlb_inval_vm(xe->tlb_inval.list[i], vm);
 		}
 	}
 
@@ -2106,6 +2108,31 @@ static void vm_destroy_work_func(struct work_struct *w)
 {
 	struct xe_vm *vm =
 		container_of(w, struct xe_vm, destroy_work);
+
+	/* VMAs and vm_bos hold @gpuvm references too, all dropped on close */
+	xe_assert(vm->xe, kref_read(&vm->gpuvm.kref) == 1);
+
+	drm_gpuvm_put(&vm->gpuvm);
+}
+
+/**
+ * xe_vm_release() - Release function for the VM reference count
+ * @ref: The VM reference count.
+ *
+ * Queues the final @gpuvm put on xe_destroy_wq, which device teardown
+ * doesn't wait for. xe->destroy_wq can't be used, as device teardown
+ * destroys it.
+ */
+void xe_vm_release(struct kref *ref)
+{
+	struct xe_vm *vm = container_of(ref, struct xe_vm, refcount);
+
+	xe_destroy_wq_queue(&vm->destroy_work);
+}
+
+static void xe_vm_free(struct drm_gpuvm *gpuvm)
+{
+	struct xe_vm *vm = container_of(gpuvm, struct xe_vm, gpuvm);
 	struct xe_device *xe = vm->xe;
 	struct xe_tile *tile;
 	u8 id;
@@ -2132,18 +2159,6 @@ static void vm_destroy_work_func(struct work_struct *w)
 		xe_file_put(vm->xef);
 
 	kfree(vm);
-}
-
-static void xe_vm_free(struct drm_gpuvm *gpuvm)
-{
-	struct xe_vm *vm = container_of(gpuvm, struct xe_vm, gpuvm);
-
-	/*
-	 * To destroy the VM we need to be able to sleep.
-	 * drm_gpuvm keeps at least one device reference at this
-	 * point so xe->destroy_wq must still be alive.
-	 */
-	queue_work(vm->xe->destroy_wq, &vm->destroy_work);
 }
 
 struct xe_vm *xe_vm_lookup(struct xe_file *xef, u32 id)
@@ -3669,10 +3684,8 @@ static struct dma_fence *ops_execute(struct xe_vm *vm,
 	if (!vm_ops_setup(vm, vops))
 		return ERR_PTR(-ENODATA);
 
-	if (!(vops->flags & XE_VMA_OPS_FLAG_SKIP_TLB_WAIT)) {
-		for_each_tlb_inval(vops->q, i)
-			++n_fence;
-	}
+	if (!(vops->flags & XE_VMA_OPS_FLAG_SKIP_TLB_WAIT))
+		n_fence += hweight32(vm->tlb_inval_mask);
 
 	fences = kzalloc_objs(*fences, n_fence);
 	if (!fences) {
@@ -3701,7 +3714,7 @@ static struct dma_fence *ops_execute(struct xe_vm *vm,
 
 	if (!(vops->flags & XE_VMA_OPS_FLAG_SKIP_TLB_WAIT)) {
 		xe_cpu_bind_job_lock(xe->cpu_bind, vops->q);
-		for_each_tlb_inval(vops->q, i)
+		for_each_vm_tlb_inval(vm, i)
 			fences[current_fence++] =
 				xe_exec_queue_tlb_inval_last_fence_get(vops->q,
 								       vm, i);
@@ -4679,7 +4692,7 @@ int xe_vm_invalidate_vma_submit(struct xe_vma *vma, struct xe_tlb_inval_batch *b
 
 	ret = xe_tlb_inval_range_tilemask_submit(xe, xe_vma_vm(vma)->usm.asid,
 						 xe_vma_start(vma), xe_vma_end(vma),
-						 tile_mask, batch);
+						 tile_mask, vm->tlb_inval_mask, batch);
 
 	/* WRITE_ONCE pairs with READ_ONCE in xe_vm_has_valid_gpu_mapping() */
 	WRITE_ONCE(vma->tile_invalidated, vma->tile_mask);

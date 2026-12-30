@@ -2220,7 +2220,7 @@ APPARMOR SECURITY MODULE
 M:	John Johansen <john.johansen@canonical.com>
 M:	John Johansen <john@apparmor.net>
 M:	Georgia Garcia <georgia.garcia@canonical.com>
-L:	apparmor@lists.ubuntu.com (moderated for non-subscribers)
+L:	apparmor@lists.linux.dev
 S:	Supported
 W:	apparmor.net
 B:	https://gitlab.com/apparmor/apparmor-kernel
@@ -12664,9 +12664,13 @@ T:	git git://git.kernel.org/pub/scm/linux/kernel/git/iommu/linux.git
 F:	drivers/iommu/hyperv/
 
 Hyper-V/Azure CORE AND DRIVERS
-M:	Haiyang Zhang <haiyangz@microsoft.com>
-M:	Wei Liu <wei.liu@kernel.org>
+M:	Allen Pais <apais@linux.microsoft.com>
 M:	Dexuan Cui <decui@microsoft.com>
+M:	Haiyang Zhang <haiyangz@microsoft.com>
+M:	Hamza Mahfooz <hamza@kernel.org>
+M:	Naman Jain <namjain@linux.microsoft.com>
+M:	Saurabh Sengar <ssengar@linux.microsoft.com>
+M:	Wei Liu <wei.liu@kernel.org>
 L:	linux-hyperv@vger.kernel.org
 S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/hyperv/linux.git
@@ -13343,8 +13347,8 @@ L:	linux-rdma@vger.kernel.org
 S:	Supported
 W:	https://github.com/linux-rdma/rdma-core
 Q:	http://patchwork.kernel.org/project/linux-rdma/list/
-T:	git git://git.kernel.org/pub/scm/linux/kernel/git/rdma/rdma.git for-next
 P:	Documentation/infiniband/maintainer-profile.rst
+T:	git git://git.kernel.org/pub/scm/linux/kernel/git/rdma/rdma.git for-next
 F:	Documentation/devicetree/bindings/infiniband/
 F:	Documentation/infiniband/
 F:	drivers/infiniband/
@@ -13585,6 +13589,7 @@ L:	intel-xe@lists.freedesktop.org
 S:	Supported
 F:	drivers/gpu/drm/i915/display/
 F:	drivers/gpu/drm/xe/display/
+F:	drivers/gpu/drm/xe/compat-i915-headers
 F:	include/drm/intel/
 
 INTEL DRM I915 DRIVER (Meteor Lake, DG2 and older excluding Poulsbo, Moorestown and derivative)
@@ -18117,6 +18122,7 @@ M:	Michal Hocko <mhocko@suse.com>
 R:	David Rientjes <rientjes@google.com>
 R:	Shakeel Butt <shakeel.butt@linux.dev>
 L:	linux-mm@kvack.org
+T:	git git://git.kernel.org/pub/scm/linux/kernel/git/mm/memcg.git oom/for-next
 S:	Maintained
 F:	include/linux/oom.h
 F:	include/trace/events/oom.h
@@ -20489,6 +20495,13 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/clock/nuvoton,ma35d1-clk.yaml
 F:	drivers/clk/nuvoton/clk-ma35d1*
 F:	include/dt-bindings/clock/nuvoton,ma35d1-clk.h
+
+NUVOTON MA35D1 SPI CONTROLLER DRIVER
+M:	Miquel Raynal <miquel.raynal@bootlin.com>
+L:	linux-spi@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/spi/nuvoton,ma35d1-qspi.yaml
+F:	drivers/spi/spi-ma35d1-qspi.c
 
 NUVOTON NCT6694 MFD DRIVER
 M:	Ming Yu <tmyu0@nuvoton.com>
@@ -27077,7 +27090,6 @@ F:	drivers/clk/spear/
 F:	drivers/pinctrl/spear/
 
 SPI NOR SUBSYSTEM
-M:	Pratyush Yadav <pratyush@kernel.org>
 M:	Michael Walle <mwalle@kernel.org>
 R:	Takahiro Kuwano <takahiro.kuwano@infineon.com>
 L:	linux-mtd@lists.infradead.org
@@ -31352,8 +31364,8 @@ F:	arch/x86/platform/pvh/
 F:	arch/x86/xen/
 
 XEN NETWORK BACKEND DRIVER
-M:	Wei Liu <wei.liu@kernel.org>
-M:	Paul Durrant <paul@xen.org>
+M:	Juergen Gross <jgross@suse.com>
+R:	Chunjie Zhu <chunjie.zhu@citrix.com>
 L:	xen-devel@lists.xenproject.org (moderated for non-subscribers)
 L:	netdev@vger.kernel.org
 S:	Supported
@@ -31685,6 +31697,7 @@ S:	Supported
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/kees/linux.git for-next/hardening
 F:	Documentation/admin-guide/LSM/Yama.rst
 F:	security/yama/
+F:	tools/testing/selftests/yama/
 
 YAML NETLINK (YNL)
 M:	Donald Hunter <donald.hunter@gmail.com>

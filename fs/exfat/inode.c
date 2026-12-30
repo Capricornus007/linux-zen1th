@@ -283,7 +283,6 @@ static int exfat_writepages(struct address_space *mapping,
 		.wbc		= wbc,
 		.ops		= &exfat_writeback_ops,
 	};
-
 	return iomap_writepages(&wpc);
 }
 

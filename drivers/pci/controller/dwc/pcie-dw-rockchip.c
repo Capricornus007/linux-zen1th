@@ -772,7 +772,7 @@ static void rockchip_pcie_unmask_dll_interrupts(struct rockchip_pcie *rockchip,
 {
 	u32 val;
 
-	/* Clear the stale link-down event latched during reset in RC mode. */
+	/* Clear stale link-down event latched during reset in RC mode */
 	if (rockchip->data->mode == DW_PCIE_RC_TYPE)
 		rockchip_pcie_writel_apb(rockchip, PCIE_LINK_REQ_RST_NOT_INT,
 					 PCIE_CLIENT_INTR_STATUS_MISC);

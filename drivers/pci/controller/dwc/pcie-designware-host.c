@@ -1272,7 +1272,8 @@ int dw_pcie_suspend_noirq(struct dw_pcie *pci, bool force)
 	 * during suspend (in which case L2 entry is required to notify
 	 * endpoints before power loss, regardless of D3cold support).
 	 */
-	d3cold_possible = pci_host_common_d3cold_possible(pci->pp.bridge, &pme_capable);
+	d3cold_possible = pci_host_common_d3cold_possible(pci->pp.bridge,
+							  &pme_capable);
 	if (!d3cold_possible && !force && !pci->pp.suspend_poweroff)
 		return 0;
 

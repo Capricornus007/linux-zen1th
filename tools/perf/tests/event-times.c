@@ -321,11 +321,11 @@ static int open_core_pmu_event_opts(const struct perf_pmu *pmu, pid_t pid,
 				    int cpu, int group_fd, bool disabled,
 				    bool pinned, bool exclusive)
 {
+	struct perf_pmus *pmus = host_pmus();
 	struct {
 		__u32 type;
 		__u64 config;
 	} candidates[3];
-	struct perf_pmus *pmus = host_pmus();
 	unsigned long flags = perf_event_open_cloexec_flag();
 	int nr_candidates = 0;
 
@@ -503,13 +503,13 @@ out:
 static int test__event_times_hybrid(struct test_suite *test __maybe_unused,
 				    int subtest __maybe_unused)
 {
+	struct perf_pmus *pmus = host_pmus();
 	struct hybrid_pmu_entry {
 		const struct perf_pmu *pmu;
 		int cpu;
 		int fd;
 	} *entries = NULL;
 	struct read_times *before = NULL, *after = NULL;
-	struct perf_pmus *pmus = host_pmus();
 	struct perf_pmu *pmu = NULL;
 	struct affinity aff = {};
 	int max_pmus = perf_pmus__num_core_pmus(pmus);
@@ -631,6 +631,7 @@ static int pick_pmu_and_other_cpu(const struct perf_pmu *pmu,
 				  const struct affinity *aff,
 				  int *cpu0, int *cpu1, int *ev_cpu)
 {
+	struct perf_pmus *pmus = host_pmus();
 	unsigned long c;
 
 	*cpu0 = first_allowed_pmu_cpu(aff, pmu);
@@ -638,7 +639,7 @@ static int pick_pmu_and_other_cpu(const struct perf_pmu *pmu,
 	if (*cpu0 < 0)
 		return -1;
 
-	if (perf_pmus__num_core_pmus(host_pmus()) > 1 && pmu->cpus &&
+	if (perf_pmus__num_core_pmus(pmus) > 1 && pmu->cpus &&
 	    !perf_cpu_map__is_empty(pmu->cpus)) {
 		for_each_set_bit(c, aff->orig_cpus, aff->cpu_set_bits) {
 			struct perf_cpu pc = { .cpu = (int)c };

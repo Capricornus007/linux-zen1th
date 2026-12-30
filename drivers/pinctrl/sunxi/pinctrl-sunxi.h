@@ -268,7 +268,7 @@ static inline u32 sunxi_irq_base_reg(const struct sunxi_pinctrl *pctl, u16 bank)
 		       A733_IRQ_REGS_OFFSET;
 
 	return (pctl->desc->irq_reg_base ?: IRQ_REGS_OFFSET) +
-		hw_bank * IRQ_MEM_SIZE;
+	       hw_bank * IRQ_MEM_SIZE;
 }
 
 static inline u32 sunxi_irq_cfg_reg(const struct sunxi_pinctrl *pctl,

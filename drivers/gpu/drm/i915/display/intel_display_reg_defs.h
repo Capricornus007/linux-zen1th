@@ -6,12 +6,9 @@
 #ifndef __INTEL_DISPLAY_REG_DEFS_H__
 #define __INTEL_DISPLAY_REG_DEFS_H__
 
-#include <drm/intel/pick.h>
-#include <drm/intel/reg_bits.h>
-#include <drm/intel/reg_type.h>
+#include "i915_reg_defs.h"
 
-/* FIXME: drop the dependency on reg_type.h */
-typedef __intel_reg_t intel_reg_t;
+typedef i915_reg_t intel_reg_t;
 
 #define INTEL_REG_INVALID _MMIO(0)
 

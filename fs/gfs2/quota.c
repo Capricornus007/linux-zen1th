@@ -137,9 +137,10 @@ static void gfs2_qd_dispose(struct gfs2_quota_data *qd)
 
 static void gfs2_qd_list_dispose(struct list_head *list)
 {
-	struct gfs2_quota_data *qd, *tmp;
+	struct gfs2_quota_data *qd;
 
-	list_for_each_entry_safe(qd, tmp, list, qd_lru) {
+	while (!list_empty(list)) {
+		qd = list_first_entry(list, struct gfs2_quota_data, qd_lru);
 		list_del(&qd->qd_lru);
 
 		gfs2_qd_dispose(qd);

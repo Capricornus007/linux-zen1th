@@ -2412,7 +2412,7 @@ static int tegra_pcie_dw_suspend(struct device *dev)
 	if (pcie->of_data->mode != DW_PCIE_EP_TYPE)
 		return 0;
 
-	/* Drain the PERST# thread before checking whether the endpoint is idle. */
+	/* Drain PERST# thread before checking whether the endpoint is idle */
 	disable_irq(pcie->pex_rst_irq);
 	if (pcie->ep_state == EP_STATE_ENABLED) {
 		enable_irq(pcie->pex_rst_irq);

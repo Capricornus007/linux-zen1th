@@ -1115,6 +1115,10 @@ E: cider@speakeasy.org
 W: http://www.speakeasy.org/~cider/
 D: implemented kmod
 
+N: Paul Durrant
+E: paul@xen.org
+D: Xen network backend driver (xen-netback) maintainer
+
 N: Torsten Duwe
 E: Torsten.Duwe@informatik.uni-erlangen.de
 D: Part-time kernel hacker
@@ -2499,6 +2503,10 @@ W: http://www.crosswinds.net/~tuxer
 D: PCILynx patch to work with 1394a PHY and without local RAM
 S: (ask for current address)
 S: Germany
+
+N: Wei Liu
+E: wei.liu@kernel.org
+D: Xen network backend driver (xen-netback) maintainer
 
 N: Christophe Lizzi
 E: lizzi@cnam.fr
@@ -4563,6 +4571,10 @@ D: Xiafs filesystem [defunct]
 S: 542 West 112th Street, 5N
 S: New York, New York 10025
 S: USA
+
+N: Pratyush Yadav
+E: pratyush@kernel.org
+D: SPI NOR subsystem development and maintenance
 
 N: Masahiro Yamada
 E: masahiroy@kernel.org

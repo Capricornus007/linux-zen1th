@@ -71,6 +71,20 @@ log "zen1th 快照 $(git rev-parse HEAD)"
 # 核心 release 固定是 <kernelrelease>-zen1th，不再附提交哈希（使用者 2026-12-23 要求）
 echo "${LOCALVERSION}" > localversion.20-pkgname
 
+# 2026-12-29：Wyrm 單一 TU 模式（無 -flto，wyrm-lto 的 COMPILE_ONLY 分支）在
+# bzImage 解壓器（arch/x86/boot/compressed＋lib/zstd、lib/xz）產生的 LLVM IR
+# 會讓 zstd 解壓報 "ZSTD-compressed data is corrupt"、xz 卡死，永遠到不了
+# start_kernel（實錘：Dec 27 25.9M zstd、r2 33.9M xz、兩版 ZBM EFI；同一原始碼
+# 與 config 改用原生 GCC 16 或 clang 23 編解壓器即正常開機）。
+# 只把開機前解壓器改用 clang 24 原生編譯，核心本體仍 100% Wyrm＋GCC 17＋
+# LLVM 24＋FullLTO＋LLD，六最不變。
+if [ "$LTO" = wyrm ]; then
+  log "bzImage 解壓器改用 clang 24 原生編譯（Wyrm 單一 TU IR 壞 zstd/xz 解壓器）"
+  if ! grep -q 'WYRM_NATIVE_DECOMPRESSOR' arch/x86/boot/compressed/Makefile; then
+    sed -i '1i override CC := clang # WYRM_NATIVE_DECOMPRESSOR' arch/x86/boot/compressed/Makefile
+  fi
+fi
+
 # GCC LTO 需要內核本身沒有的 CONFIG_LTO_GCC（上游 7.4 只有 Clang LTO）。
 # 補丁本倉 patch 放在 ci/gcc-lto-7.4.patch（apk 分支；merge-bot 會同步進 zen1th 快照）。
 if [ "$LTO" = gcc ] || [ "$LTO" = wyrm ]; then
