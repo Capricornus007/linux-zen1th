@@ -198,3 +198,17 @@ CONFIG_LENOVO_WMI_HOTKEY_UTILITIES=m
 # CONFIG_SND_INTEL_SOUNDWIRE_ACPI is not set
 # CONFIG_USB_RTL8153_ECM is not set
 # CONFIG_MII is not set
+
+# 2026-12-31：真機／VM 啟動驗收的日誌保全（用戶要求「最優先啟用 WiFi + ssh 並輸出日誌」）
+# 261229 原版 core config 連 NETCONSOLE、PSTORE_RAM、RAMOOPS 都未開，panic 時
+# 核心訊息只能留在已死的 console 上，重開機後什麼都撈不到。補上：
+#   - NETCONSOLE(+DYNAMIC)：WiFi/ssh 起來後用 /sys/kernel/config/netconsole
+#     或 cmdline netconsole= 把 printk 即時送到 Termux（192.168.1.x:6666/UDP）
+#   - PSTORE_RAM + PSTORE_CONSOLE + PSTORE_PMSG：panic 前最後一段 console 存在
+#     ramoops 保留區，重開回舊內核後可從 /sys/fs/pstore/ 讀出（舊內核／GRUB 永遠保留）
+CONFIG_NETCONSOLE=y
+CONFIG_NETCONSOLE_DYNAMIC=y
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
