@@ -83,6 +83,16 @@ if [ "$LTO" = wyrm ]; then
   if ! grep -q 'WYRM_NATIVE_DECOMPRESSOR' arch/x86/boot/compressed/Makefile; then
     sed -i '1i override CC := clang # WYRM_NATIVE_DECOMPRESSOR' arch/x86/boot/compressed/Makefile
   fi
+  # 2026-12-31：next 12/26-12/29 引入的 arch/x86/boot/startup（gdt_idt／map_kernel／
+  # sme／sev-startup，CPU 進 long mode 後、正式分頁映射前的過渡碼）同樣吃到 wyrm-lto，
+  # 產出的早期啟動碼在 BIOS 與 UEFI 兩條引導路徑都連一行 [0.000000] 都沒有就死
+  # （xiaoxin QEMU 11.2.0＋KVM 實錘：12/21 快照無此目錄可啟動，261229 兩路徑 0 bytes
+  # serial）。同解壓器處理：這 4 個非普通 TU 改 clang 24 原生編譯，核心本體仍
+  # 100% Wyrm＋GCC 17＋LLVM 24＋FullLTO＋LLD，六最不變。
+  if ! grep -q 'WYRM_NATIVE_STARTUP' arch/x86/boot/startup/Makefile 2>/dev/null; then
+    log "arch/x86/boot/startup 改用 clang 24 原生編譯（Wyrm IR 壞 early startup 過渡碼）"
+    sed -i '1i override CC := clang # WYRM_NATIVE_STARTUP' arch/x86/boot/startup/Makefile
+  fi
 fi
 
 # GCC LTO 需要內核本身沒有的 CONFIG_LTO_GCC（上游 7.4 只有 Clang LTO）。
