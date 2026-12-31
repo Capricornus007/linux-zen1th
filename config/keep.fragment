@@ -212,3 +212,9 @@ CONFIG_PSTORE=y
 CONFIG_PSTORE_RAM=y
 CONFIG_PSTORE_CONSOLE=y
 CONFIG_PSTORE_PMSG=y
+
+# 2027-01-01：earlyboot WARN/BUG 定位需要 earlyprintk（Wyrm 產物的 static_call
+# site 校驗在開機極早期 BUG → native_halt，console 未初始化前訊息全丟，
+# 只有 earlyprintk=serial 能把「static_call insn opcode 0x%x at %pS」印出來）。
+CONFIG_EARLY_PRINTK=y
+CONFIG_EARLY_PRINTK_SERIAL=y
