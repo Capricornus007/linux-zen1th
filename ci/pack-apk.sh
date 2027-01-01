@@ -26,27 +26,28 @@ case "$KEYS" in /*) ;; *) fail "keys-dir 必須是絕對路徑：$KEYS";; esac
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-IMG="$OUT/linux-zen1th-$VER.apk"
-MOD="$OUT/linux-zen1th-modules-$VER.apk"
-HDR="$OUT/linux-zen1th-headers-$VER.apk"
+IMG="$OUT/linux-zen1th${HW_SUFFIX}-$VER.apk"
+MOD="$OUT/linux-zen1th${HW_SUFFIX}-modules-$VER.apk"
+HDR="$OUT/linux-zen1th${HW_SUFFIX}-headers-$VER.apk"
+PKG="linux-zen1th${HW_SUFFIX}"
 
-echo "=== 打包 linux-zen1th $VER（image）==="
+echo "=== 打包 $PKG $VER（image）==="
 "$APK" --keys-dir "$KEYS" mkpkg --files "$STAGE/img" --sign-key "$KEY" \
-  --info name:linux-zen1th --info version:"$VER" --info arch:x86_64 \
-  --info origin:linux-zen1th --info maintainer:"root <root@xiaoxin>" \
+  --info name:"$PKG" --info version:"$VER" --info arch:x86_64 \
+  --info origin:"$PKG" --info maintainer:"root <root@xiaoxin>" \
   --info description:"Linux kernel $KREL image, System.map and config (ZFS builtin)" \
   --info license:GPL-2.0-only \
   --info url:https://github.com/Capricornus007/linux-zen1th \
   -o "$IMG"
 
-echo "=== 打包 linux-zen1th-modules $VER（modules）==="
+echo "=== 打包 $PKG-modules $VER（modules）==="
 "$APK" --keys-dir "$KEYS" mkpkg --files "$STAGE/mods" --sign-key "$KEY" \
-  --info name:linux-zen1th-modules --info version:"$VER" --info arch:x86_64 \
-  --info origin:linux-zen1th --info maintainer:"root <root@xiaoxin>" \
+  --info name:"$PKG-modules" --info version:"$VER" --info arch:x86_64 \
+  --info origin:"$PKG" --info maintainer:"root <root@xiaoxin>" \
   --info description:"Linux kernel $KREL loadable modules" \
   --info license:GPL-2.0-only \
   --info url:https://github.com/Capricornus007/linux-zen1th \
-  --info depends:"linux-zen1th=$VER" \
+  --info depends:"$PKG=$VER" \
   -o "$MOD"
 
 echo "=== 打包 linux-zen1th-headers $VER（headers）==="

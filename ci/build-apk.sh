@@ -17,6 +17,11 @@ ZFSRC=${3:?zfs-src}
 STAGE=${4:?stage-root}
 JOBS=${JOBS:-$(nproc)}
 LTO=${ZEN1TH_LTO:-full}
+# 2027-01-01 硬體 profile 分家（使用者裁定）：xiaoxin=Zen3/znver3、ideapad=Skylake。
+# CPU choice、內嵌 rootfs/microcode、lsmod 種子全部由 HW 決定；預設 xiaoxin 保持
+# 既有 CI 行為不變。
+HW=${ZEN1TH_HW:-xiaoxin}
+case "$HW" in xiaoxin|ideapad) ;; *) fail "ZEN1TH_HW 只允許 xiaoxin 或 ideapad（收到：$HW）";; esac
 # Wyrm 的 lto1→libplugin→clang/lld 單一連結就非常吃記憶體；runner 16Gi+34Gi swap
 # 仍在高並行時失聯且日誌遺失（run 51964098477／52008077554）。
 # 限縮 wyrm 模式編譯與模組連結並行度換取穩定（full/gcc 模式不變）。
@@ -316,9 +321,15 @@ for old, new in repls:
 p.write_text(s)
 PATCHPY
 
-log "config：baseconfig + localmodconfig + keep.fragment + znver3 + LTO=$LTO"
+log "config：baseconfig + localmodconfig + keep.fragment + hw=$HW + LTO=$LTO"
 cp "$META/config/zen1th-x86_64.baseconfig" .config
-mk LSMOD="$META/ci/lsmod.list" localmodconfig
+# 2027-01-01：lsmod 種子按硬體 profile 分開（ideapad 用它自己的 live lsmod）。
+case "$HW" in
+  ideapad) LSMOD_FILE="$META/ci/lsmod-ideapad.list" ;;
+  *)       LSMOD_FILE="$META/ci/lsmod.list" ;;
+esac
+[ -f "$LSMOD_FILE" ] || fail "缺 $LSMOD_FILE"
+mk LSMOD="$LSMOD_FILE" localmodconfig
 while IFS= read -r line; do
   # 2026-12-25：加 -k（--keep-case），否則 scripts/config 會把 SND_SOC_AMD_ACP3x 轉成
   # 全大寫 SND_SOC_AMD_ACP3X，靜默地沒關到選項（build13 前實測）。
@@ -328,7 +339,17 @@ while IFS= read -r line; do
     '# CONFIG_'*' is not set') opt=${line#'# CONFIG_'}; opt=${opt%% is not set}; scripts/config -k -d "$opt";;
   esac
 done < "$META/config/keep.fragment"
-scripts/config -d X86_NATIVE_CPU -d MZEN4 -e MZEN3
+# 2027-01-01 硬體 profile 分家：CPU choice 由 HW 決定（baseconfig 改中性
+# GENERIC_CPU，這裡覆寫）。ideapad 需快照的 xanmod choice 有 MSKYLAKE。
+case "$HW" in
+  xiaoxin)
+    scripts/config -d X86_NATIVE_CPU -d GENERIC_CPU -d MZEN4 -e MZEN3 ;;
+  ideapad)
+    grep -q 'config MSKYLAKE' arch/x86/Kconfig.cpu \
+      || fail "此快照無 MSKYLAKE CPU 選項（xanmod choice 缺 skylake）"
+    scripts/config -d X86_NATIVE_CPU -d GENERIC_CPU -d MZEN3 -d MZEN4 -e MSKYLAKE
+    grep -q 'skylake' scripts/Makefile.x86 || fail "scripts/Makefile.x86 無 skylake 映射" ;;
+esac
 scripts/config -e CC_OPTIMIZE_FOR_PERFORMANCE -d CC_OPTIMIZE_FOR_SIZE
 # PCSPKR_PLATFORM 的 Kconfig 提示藏在 EXPERT 下（init/Kconfig），不開 EXPERT 時
 # olddefconfig 會用 default y 把我們 -d 掉的 PCSPKR_PLATFORM 又開回來（run 51245770179 實錘）。
@@ -351,35 +372,55 @@ scripts/config -e SCHED_BORE -e CACHY -e IKCONFIG -e IKCONFIG_PROC -e DEBUG_INFO
 # CONFIG_EXTRA_FIRMWARE），讓 /boot 只放一颗 vmlinuz 就能掛起 ZFS root。
 # 兩份原料由 xiaoxin 產生、上傳 Capricornus007/repo release current-apk-repo，
 # 以 sha256 鎖定；日後 rootfs／microcode 更新都要重跑本 CI（整套 Wyrm 參與）。
-EMBED=${ZEN1TH_EMBED_INITRAMFS:-1}
+EMBED=${ZEN1TH_EMBED_INITRAMFS:-}
+case "$HW" in
+  ideapad) [ -n "$EMBED" ] || EMBED=0 ;;   # 首顆 ideapad 內核：無內嵌，initrd 放 ESP
+  *)       [ -n "$EMBED" ] || EMBED=1 ;;
+esac
 if [ "$EMBED" = 1 ]; then
-  ROOTFS_DIR="${ZEN1TH_ROOTFS_DIR:-/tmp/xiaoxin-dracut-rootfs}"
-  FW_DIR="${ZEN1TH_FW_DIR:-/tmp/xiaoxin-firmware}"
-  ROOTFS_SHA="${ZEN1TH_ROOTFS_SHA:-8042fa77f4669e178872e44c66a5af59b807cf7cf5ca48402d321151c5cd0149}"
-  UCODE_SHA="${ZEN1TH_UCODE_SHA:-125fd67aa83e31e959a818906bc6581e0e3b9bc3fa348e175052cecacb495f2d}"
+  # 內嵌原料按 HW 分開：xiaoxin=自家 dracut rootfs＋AMD fam19h microcode；
+  # ideapad=Intel Skylake-U ucode（06-5e-03），rootfs 日後另出。
+  case "$HW" in
+    ideapad)
+      ROOTFS_ASSET="ideapad-rootfs.tar.zst"
+      ROOTFS_SHA="${ZEN1TH_ROOTFS_SHA:?ideapad 內嵌 rootfs 需顯式 ZEN1TH_ROOTFS_SHA}"
+      UCODE_ASSET="intel-ucode-06-5e-03"
+      UCODE_SHA="${ZEN1TH_UCODE_SHA:?ideapad 內嵌 ucode 需顯式 ZEN1TH_UCODE_SHA}"
+      FW_SUBDIR="intel-ucode"; FW_FILE="06-5e-03"
+      ROOTFS_DIR="${ZEN1TH_ROOTFS_DIR:-/tmp/ideapad-rootfs}" 
+      FW_DIR="${ZEN1TH_FW_DIR:-/tmp/ideapad-firmware}" ;;
+    *)
+      ROOTFS_ASSET="xiaoxin-dracut-rootfs.tar.zst"
+      ROOTFS_SHA="${ZEN1TH_ROOTFS_SHA:-8042fa77f4669e178872e44c66a5af59b807cf7cf5ca48402d321151c5cd0149}"
+      UCODE_ASSET="microcode_amd_fam19h.bin"
+      UCODE_SHA="${ZEN1TH_UCODE_SHA:-125fd67aa83e31e959a818906bc6581e0e3b9bc3fa348e175052cecacb495f2d}"
+      FW_SUBDIR="amd-ucode"; FW_FILE="microcode_amd_fam19h.bin"
+      ROOTFS_DIR="${ZEN1TH_ROOTFS_DIR:-/tmp/xiaoxin-dracut-rootfs}" 
+      FW_DIR="${ZEN1TH_FW_DIR:-/tmp/xiaoxin-firmware}" ;;
+  esac
   REL_URL="https://github.com/Capricornus007/repo/releases/download/current-apk-repo"
-  log "下載內嵌 rootfs 與 AMD microcode（sha256 鎖定）"
-  rm -rf "$ROOTFS_DIR" "$FW_DIR" /tmp/xiaoxin-dracut-rootfs.tar.zst /tmp/microcode_amd_fam19h.bin
-  curl -fsSL --retry 3 --max-time 300 -o /tmp/xiaoxin-dracut-rootfs.tar.zst "$REL_URL/xiaoxin-dracut-rootfs.tar.zst" \
-    || fail "下載 xiaoxin-dracut-rootfs.tar.zst 失敗"
-  curl -fsSL --retry 3 --max-time 300 -o /tmp/microcode_amd_fam19h.bin "$REL_URL/microcode_amd_fam19h.bin" \
-    || fail "下載 microcode_amd_fam19h.bin 失敗"
-  printf '%s  /tmp/xiaoxin-dracut-rootfs.tar.zst\n' "$ROOTFS_SHA" | sha256sum -c - || fail "rootfs sha256 不符"
-  printf '%s  /tmp/microcode_amd_fam19h.bin\n' "$UCODE_SHA" | sha256sum -c - || fail "microcode sha256 不符"
-  mkdir -p "$ROOTFS_DIR" "$FW_DIR/amd-ucode"
-  tar --zstd -xf /tmp/xiaoxin-dracut-rootfs.tar.zst -C "$ROOTFS_DIR" \
-    || fail "解開 xiaoxin-dracut-rootfs.tar.zst 失敗"
+  log "下載內嵌 rootfs 與 microcode（sha256 鎖定，hw=$HW）"
+  rm -rf "$ROOTFS_DIR" "$FW_DIR" "/tmp/$ROOTFS_ASSET" "/tmp/$UCODE_ASSET"
+  curl -fsSL --retry 3 --max-time 300 -o "/tmp/$ROOTFS_ASSET" "$REL_URL/$ROOTFS_ASSET" \
+    || fail "下載 $ROOTFS_ASSET 失敗"
+  curl -fsSL --retry 3 --max-time 300 -o "/tmp/$UCODE_ASSET" "$REL_URL/$UCODE_ASSET" \
+    || fail "下載 $UCODE_ASSET 失敗"
+  printf '%s  /tmp/%s\n' "$ROOTFS_SHA" "$ROOTFS_ASSET" | sha256sum -c - || fail "rootfs sha256 不符"
+  printf '%s  /tmp/%s\n' "$UCODE_SHA" "$UCODE_ASSET" | sha256sum -c - || fail "microcode sha256 不符"
+  mkdir -p "$ROOTFS_DIR" "$FW_DIR/$FW_SUBDIR"
+  tar --zstd -xf "/tmp/$ROOTFS_ASSET" -C "$ROOTFS_DIR" \
+    || fail "解開 $ROOTFS_ASSET 失敗"
   chown -R 0:0 "$ROOTFS_DIR" "$FW_DIR"
-  cp /tmp/microcode_amd_fam19h.bin "$FW_DIR/amd-ucode/microcode_amd_fam19h.bin"
+  cp "/tmp/$UCODE_ASSET" "$FW_DIR/$FW_SUBDIR/$FW_FILE"
   [ -x "$ROOTFS_DIR/init" ] || fail "內嵌 rootfs 缺 /init"
   # 2026-12-28：hwdb.bin 是 udev 的硬體資料庫（11.4M 未壓縮），對「找到並掛起 ZFS root」
   # 的 initramfs 沒有用途；移除後 xz 約少 1.5M（實測 11,708,532 → 10,179,776 B）。
   rm -f "$ROOTFS_DIR/etc/udev/hwdb.bin"
-  [ -s "$FW_DIR/amd-ucode/microcode_amd_fam19h.bin" ] || fail "內嵌 microcode 為空"
+  [ -s "$FW_DIR/$FW_SUBDIR/$FW_FILE" ] || fail "內嵌 microcode 為空"
   # 路徑在首次 olddefconfig 前就固定，之後 ZFS copy-builtin 的 olddefconfig 不改動字串，
   # 第一次 vmlinux 編譯即把完整 rootfs 與 microcode 編入 bzImage。
   scripts/config --set-str INITRAMFS_SOURCE "$ROOTFS_DIR"
-  scripts/config --set-str EXTRA_FIRMWARE "amd-ucode/microcode_amd_fam19h.bin"
+  scripts/config --set-str EXTRA_FIRMWARE "$FW_SUBDIR/$FW_FILE"
   scripts/config --set-str EXTRA_FIRMWARE_DIR "$FW_DIR"
   # 2026-12-28 內嵌 rootfs 改用 xz：同一份 44.9M rootfs，zstd -19 約 12.9M，
   # xz -9 約 11.7M（再去掉 hwdb.bin 約 10.1M）。核心已內建 CONFIG_RD_XZ。
