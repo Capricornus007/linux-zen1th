@@ -456,9 +456,11 @@ CONFIG_RUSTC_HAS_APXF=y
 # 2026-11-26 上游把 x86-64 CPU 選擇改成 choice（X86_NATIVE_CPU/MK8/…/MZEN3/…/GENERIC_CPU），
 # 並新增 scripts/Makefile.x86 承接 march 映射：MZEN3=y → -march=znver3 + Rust -Ctarget-cpu=znver3。
 # 不再需要改 arch/x86/Makefile 的 hack。znver3 對準用戶機 Zen 3（Ryzen 5 5600U）。
-CONFIG_MZEN3=y
+# 2027-01-01 硬體 profile 分家：baseconfig 改中性 GENERIC_CPU，實際 CPU choice
+# 由 ci/build-apk.sh 的 HW profile（xiaoxin=MZEN3 / ideapad=MSKYLAKE）覆寫。
+CONFIG_GENERIC_CPU=y
 # CONFIG_X86_NATIVE_CPU is not set
-# CONFIG_GENERIC_CPU is not set
+# CONFIG_MZEN3 is not set
 # CONFIG_MZEN4 is not set
 CONFIG_X86_INTERNODE_CACHE_SHIFT=6
 CONFIG_X86_L1_CACHE_SHIFT=6
