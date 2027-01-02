@@ -1,0 +1,136 @@
+Module                  Size  Used by
+tcp_diag               20480  0
+inet_diag              20480  1 tcp_diag
+qrtr                   61440  2
+ccm                    24576  2
+snd_seq_dummy          16384  0
+snd_hrtimer            16384  1
+snd_seq               135168  7 snd_seq_dummy
+snd_seq_device         16384  1 snd_seq
+algif_hash             16384  0
+algif_skcipher         12288  0
+af_alg                 36864  2 algif_hash,algif_skcipher
+bnep                   36864  2
+snd_hda_codec_intelhdmi    28672  1
+snd_hda_codec_hdmi     61440  1 snd_hda_codec_intelhdmi
+intel_rapl_msr         24576  0
+intel_rapl_common      53248  1 intel_rapl_msr
+snd_ctl_led            28672  0
+intel_tcc_cooling      12288  0
+uvcvideo              188416  0
+x86_pkg_temp_thermal    16384  0
+snd_hda_codec_alc269   172032  1
+intel_powerclamp       24576  0
+videobuf2_vmalloc      20480  1 uvcvideo
+snd_hda_codec_realtek_lib   65536  1 snd_hda_codec_alc269
+uvc                   12288  1 uvcvideo
+snd_hda_scodec_component   20480  1 snd_hda_codec_alc269
+coretemp               24576  0
+iwlmvm                716800  0
+videobuf2_memops       16384  1 videobuf2_vmalloc
+snd_hda_codec_generic   114688  2 snd_hda_codec_realtek_lib,snd_hda_codec_alc269
+kvm_intel             528384  0
+videobuf2_v4l2         45056  1 uvcvideo
+snd_hda_intel          73728  1
+videobuf2_common       98304  4 videobuf2_vmalloc,videobuf2_v4l2,uvcvideo,videobuf2_memops
+snd_soc_avs           270336  0
+snd_soc_hda_codec      28672  1 snd_soc_avs
+videodev              430080  2 videobuf2_v4l2,uvcvideo
+kvm                  1527808  1 kvm_intel
+snd_hda_ext_core       36864  2 snd_soc_avs,snd_soc_hda_codec
+mac80211             1855488  1 iwlmvm
+snd_hda_codec         229376  8 snd_hda_codec_generic,snd_soc_avs,snd_hda_codec_hdmi,snd_soc_hda_codec,snd_hda_intel,snd_hda_codec_realtek_lib,snd_hda_codec_alc269,snd_hda_codec_intelhdmi
+snd_hda_core          151552  10 snd_hda_codec_generic,snd_soc_avs,snd_hda_codec_hdmi,snd_soc_hda_codec,snd_hda_intel,snd_hda_ext_core,snd_hda_codec,snd_hda_codec_realtek_lib,snd_hda_codec_alc269,snd_hda_codec_intelhdmi
+snd_intel_dspcfg       49152  2 snd_soc_avs,snd_hda_intel
+snd_intel_sdw_acpi     16384  1 snd_intel_dspcfg
+joydev                 24576  0
+ptp                    61440  1 iwlmvm
+wl                   6524928  0
+pps_core               32768  1 ptp
+snd_hwdep              24576  1 snd_hda_codec
+mc                     98304  4 videodev,videobuf2_v4l2,uvcvideo,videobuf2_common
+irqbypass              16384  1 kvm
+libarc4                12288  1 mac80211
+mousedev               28672  0
+snd_soc_core          458752  2 snd_soc_avs,snd_soc_hda_codec
+btusb                  86016  0
+snd_compress           36864  2 snd_soc_avs,snd_soc_core
+rapl                   20480  0
+mei_hdcp               28672  0
+mei_pxp                20480  0
+at24                   28672  0
+ac97_bus               12288  1 snd_soc_core
+btmtk                  40960  1 btusb
+iwlwifi               626688  1 iwlmvm
+snd_pcm_dmaengine      20480  1 snd_soc_core
+btrtl                  32768  1 btusb
+snd_pcm               229376  8 snd_soc_avs,snd_hda_codec_hdmi,snd_hda_intel,snd_hda_codec,snd_compress,snd_soc_core,snd_hda_core,snd_pcm_dmaengine
+intel_cstate           20480  0
+r8169                 163840  0
+btbcm                  24576  1 btusb
+snd_timer              57344  3 snd_seq,snd_hrtimer,snd_pcm
+btintel                77824  1 btusb
+snd                   159744  19 snd_ctl_led,snd_hda_codec_generic,snd_seq,snd_seq_device,snd_hda_codec_hdmi,snd_soc_hda_codec,snd_hwdep,snd_hda_intel,snd_hda_codec,snd_timer,snd_hda_codec_realtek_lib,snd_compress,snd_hda_codec_alc269,snd_soc_core,snd_pcm
+realtek                77824  0
+intel_uncore          282624  0
+bluetooth            1241088  14 btrtl,btmtk,btintel,btbcm,bnep,btusb
+soundcore              16384  2 snd_ctl_led,snd
+cfg80211             1642496  4 wl,iwlmvm,iwlwifi,mac80211
+crypto_user            16384  0
+wdat_wtd               20480  0
+phy_package            16384  1 realtek
+psmouse               245760  0
+intel_pmc_core        188416  0
+mdio_devres            12288  1 r8169
+libphy                233472  4 r8169,mdio_devres,realtek,phy_package
+mdio_bus               28672  4 r8169,libphy,realtek,phy_package
+asus_wmi              118784  0
+wmi_bmof               12288  0
+intel_wmi_thunderbolt    12288  0
+pmt_telemetry          16384  1 intel_pmc_core
+ideapad_laptop         57344  0
+pmt_discovery          20480  1 pmt_telemetry
+pmt_class              20480  2 pmt_telemetry,pmt_discovery
+intel_xhci_usb_role_switch    12288  0
+intel_pmc_ssram_telemetry    20480  1 intel_pmc_core
+sparse_keymap          12288  2 asus_wmi,ideapad_laptop
+intel_pmc_pwrm_telemetry    12288  1 intel_pmc_ssram_telemetry
+intel_oc_wdt           12288  0
+intel_vsec             28672  3 intel_pmc_ssram_telemetry,intel_pmc_pwrm_telemetry,pmt_telemetry
+i2c_i801               40960  0
+roles                  16384  1 intel_xhci_usb_role_switch
+rfkill                 45056  9 iwlmvm,asus_wmi,bluetooth,ideapad_laptop,cfg80211
+mei_me                 65536  2
+soc_button_array       24576  0
+i2c_smbus              20480  1 i2c_i801
+i2c_mux                20480  1 i2c_i801
+pinctrl_sunrisepoint    28672  0
+mei                   217088  5 mei_hdcp,mei_pxp,mei_me
+intel_pch_thermal      20480  0
+mac_hid                12288  0
+acpi_pad              184320  0
+overlay               253952  1
+squashfs               94208  2
+isofs                  65536  1
+cdrom                  86016  1 isofs
+i915                 5144576  5
+drm_buddy              12288  1 i915
+ttm                   155648  1 i915
+i2c_algo_bit           24576  1 i915
+uas                    32768  0
+drm_display_helper    307200  1 i915
+aesni_intel           102400  2
+usb_storage            94208  2 uas
+gf128mul               12288  1 aesni_intel
+cec                   106496  2 drm_display_helper,i915
+serio_raw              20480  0
+intel_lpss_pci         28672  0
+video                  81920  3 asus_wmi,ideapad_laptop,i915
+intel_lpss             12288  1 intel_lpss_pci
+intel_gtt              32768  1 i915
+idma64                 20480  0
+wmi                    40960  5 video,intel_wmi_thunderbolt,asus_wmi,wmi_bmof,ideapad_laptop
+dm_snapshot            73728  0
+dm_bufio               57344  1 dm_snapshot
+dm_mod                237568  2 dm_snapshot,dm_bufio
+loop                   45056  4
